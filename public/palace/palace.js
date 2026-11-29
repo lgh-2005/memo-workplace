@@ -24,7 +24,7 @@ const SPEED = 4.6;
 const RUN_MULT = 2.0;
 const TURN_DRAG = 0.0032;
 const NEAR_DIST = 3.2;             // 「靠近提示」距离
-const VIEW_DIST = 62;              // 视距：更远的物件不建网格
+const VIEW_DIST = 46;              // 视距：更远的物件不建网格
 const SHARD_DIST = 72;             // 距这个距离内的街区才拉数据
 const GRADE_ORDER = ['again', 'hard', 'good'];
 
@@ -86,8 +86,8 @@ function buildTerrain() {
   const geo = new THREE.PlaneGeometry(R * 2, R * 2, 200, 200);
   const pos = geo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
-  const cGrass = new THREE.Color(0x6f7f52);
-  const cDry = new THREE.Color(0x8b8a5c);
+  const cGrass = new THREE.Color(0x7d9257);
+  const cDry = new THREE.Color(0x9a9a60);
   const cEarth = new THREE.Color(0x7a6a50);
   const cRock = new THREE.Color(0x8d8677);
   const tmp = new THREE.Color();
@@ -151,7 +151,7 @@ function initThree() {
   $('stage').appendChild(renderer.domElement);
 
   scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0xc3c6bb, 0.0085);
+  scene.fog = new THREE.FogExp2(0xc3c6bb, 0.0042);
   camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.08, 900);
 
   clock = new THREE.Clock();
@@ -218,16 +218,33 @@ function mcone(r, h, color, o = {}) {
  * 这里不再有「编号」。每个 shape 对应一件看得懂的立体物，words 刻在它表面或头顶的牌子上。
  */
 
+/** 走兽：躯干 + 颈 + 头 + 四条腿 + 尾，按词哈希在「牛羊鹿马」的体量之间变化。
+ *  第一版是一个压扁的球+一个小球，从侧面看只是一坨棕色肉团，完全认不出是牛。 */
 function shapeAnimal(g, s) {
-  const body = 0x8a6b4a, head = 0x6f5539;
-  g.add(msph(0.62, body, { y: 0.95, sx: 1.5, sy: 0.86, sz: 0.9 }));     // 躯干
-  g.add(msph(0.36, head, { x: 0.82, y: 1.2, sz: 0.95 }));               // 头
-  g.add(mcyl(0.09, 0.11, 0.55, body, { x: -0.5, y: 1.0, rz: 0.35 }));   // 尾
-  for (const dx of [-0.42, 0.42]) for (const dz of [-0.28, 0.28]) {
-    g.add(mcyl(0.09, 0.08, 0.72, head, { x: dx, y: 0.4, z: dz }));
+  const h = (s && s._h) || 0;
+  const hide = [0x8a6b4a, 0x6f5539, 0x9a7b58, 0x7a6448][h % 4];
+  const dark = [0x5b4630, 0x4e3f2e, 0x6a5540, 0x54432f][h % 4];
+  const sizeK = 0.85 + (h % 3) * 0.18;         // 体量变化
+  const legH = 0.62 * sizeK;
+  const bodyY = legH + 0.38 * sizeK;
+  // 躯干：长椭球，沿 x 轴（头朝 +x）
+  g.add(msph(0.52 * sizeK, hide, { y: bodyY, sx: 1.75, sy: 0.92, sz: 0.95 }));
+  // 颈 + 头：向前上方伸出去，轮廓才像牲口
+  g.add(mcyl(0.17 * sizeK, 0.24 * sizeK, 0.5 * sizeK, hide, { x: 0.72 * sizeK, y: bodyY + 0.28 * sizeK, rz: -0.55 }));
+  g.add(msph(0.27 * sizeK, hide, { x: 1.02 * sizeK, y: bodyY + 0.5 * sizeK, sz: 0.92, sy: 0.9 }));
+  // 口鼻
+  g.add(msph(0.13 * sizeK, dark, { x: 1.24 * sizeK, y: bodyY + 0.42 * sizeK, sy: 0.8 }));
+  // 耳
+  for (const dz of [-0.18, 0.18]) g.add(mbox(0.1, 0.16, 0.04, hide, { x: 0.95 * sizeK, y: bodyY + 0.7 * sizeK, z: dz * sizeK, rz: 0.4 }));
+  // 四条腿（前后两对）
+  for (const dx of [-0.42, 0.4]) for (const dz of [-0.3, 0.3]) {
+    g.add(mcyl(0.085 * sizeK, 0.075 * sizeK, legH, dark, { x: dx * sizeK, y: legH / 2, z: dz * sizeK }));
   }
-  g.add(mcone(0.1, 0.22, 0xd8c7a8, { x: 0.92, y: 1.5 }));               // 角
-  return 1.9;
+  // 尾
+  g.add(mcyl(0.05 * sizeK, 0.07 * sizeK, 0.5 * sizeK, dark, { x: -0.9 * sizeK, y: bodyY + 0.1 * sizeK, rz: 0.9 }));
+  // 犄角（部分品种才有）
+  if (h % 2 === 0) for (const dz of [-0.14, 0.14]) g.add(mcone(0.07 * sizeK, 0.22 * sizeK, 0xd8c7a8, { x: 0.98 * sizeK, y: bodyY + 0.78 * sizeK, z: dz * sizeK, rx: dz > 0 ? 0.3 : -0.3 }));
+  return bodyY + 0.9 * sizeK;
 }
 
 function shapePlant(g, s) {
@@ -310,10 +327,27 @@ function shapePlace(g, s) {
 /** 动词：定格的动作瞬间 */
 function shapeAction(g, s, shape) {
   if (shape === 'pour') {
-    g.add(mcyl(0.32, 0.24, 0.5, 0xb9a98f, { x: -0.3, y: 1.2, rz: -0.5 }));   // 壶
-    g.add(mcyl(0.2, 0.16, 0.36, 0xe8dfc9, { x: 0.35, y: 0.55 }));            // 杯
-    g.add(mcyl(0.035, 0.02, 0.85, 0x8fb4c6, { x: 0.02, y: 0.95, rz: 0.18, transparent: true, opacity: 0.75 }));
-    return 1.6;
+    // 茶壶：整只壶装进一个 group，再整体倾斜——不这么做的话壶嘴、把手、壶身会各自旋转，
+    // 散成一堆碎片（第一版就是这个毛病）。壶嘴朝 +x，水柱垂直落到杯里。
+    const pot = new THREE.Group();
+    const clay = 0x9a6a4e;
+    const lid = 0xb98a6a;
+    pot.add(msph(0.25, clay, { y: 0.30, sx: 1.15, sy: 0.82, sz: 1.0 }));     // 壶身
+    pot.add(mcyl(0.11, 0.15, 0.08, lid, { y: 0.57 }));                       // 壶盖
+    pot.add(msph(0.045, lid, { y: 0.63 }));                                  // 盖钮
+    pot.add(mcyl(0.038, 0.065, 0.34, clay, { x: 0.31, y: 0.4, rz: -0.95 })); // 壶嘴
+    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.03, 8, 14, Math.PI * 1.3), mat(clay, { rough: 0.85 }));
+    handle.position.set(-0.26, 0.36, 0);
+    handle.rotation.z = -0.4;
+    pot.add(handle);
+    pot.rotation.z = -0.42;             // 整体倾斜 = 正在倒
+    pot.position.set(-0.42, 0.26, 0);
+    g.add(pot);
+    // 杯子
+    g.add(mcyl(0.19, 0.15, 0.34, 0xe8dfc9, { x: 0.44, y: 0.17 }));
+    // 水柱：从壶嘴垂到杯口（竖直，不跟着壶倾斜）
+    g.add(mcyl(0.022, 0.016, 0.5, 0x8fb4c6, { x: 0.36, y: 0.44, transparent: true, opacity: 0.7 }));
+    return 1.35;
   }
   if (shape === 'break') {
     for (let i = 0; i < 7; i++) {
@@ -343,14 +377,22 @@ function shapeAction(g, s, shape) {
   const tilt = 0.12 + (h % 5) * 0.05;
   g.add(mbox(0.78, 1.7, 0.22, stone, { y: 0.95, rz: tilt }));
   g.add(mbox(0.9, 0.16, 0.5, 0x8d8677, { y: 0.08 }));
-  // 碑面上的「动势刻痕」：三道随词向不同方向散开的短条
-  for (let i = 0; i < 3; i++) {
-    const a = (h % 7) * 0.4 + i * 0.55;
-    g.add(mbox(0.34, 0.05, 0.03, 0xd9a24a, {
-      x: Math.cos(a) * 0.26, y: 1.15 + i * 0.2, z: 0.12, rz: Math.sin(a) * 0.5,
-      emissive: 0x6a4a10, emissiveIntensity: 0.55,
+  // 碑面上的刻痕：条数、方向、颜色都随词变，别让两千块碑长得一模一样。
+  // 用「词性 + 词义首字」的哈希决定刻痕风格，视觉上能区分开。
+  const notchColor = [0xd9a24a, 0xc9714f, 0x8fa6b8, 0x9ab08a][h % 4];
+  const notchN = 2 + (h % 3);
+  for (let i = 0; i < notchN; i++) {
+    const a = ((h >> (i * 3)) % 11) * 0.28 + i * 0.55;
+    g.add(mbox(0.28 + (i % 2) * 0.12, 0.045, 0.03, notchColor, {
+      x: Math.cos(a) * 0.22, y: 0.9 + i * 0.24, z: 0.12, rz: Math.sin(a) * 0.55,
+      emissive: notchColor, emissiveIntensity: 0.35,
     }));
   }
+  // 顶部小饰件：让每块碑有个「认得出的头」
+  const capKind = (h >> 8) % 4;
+  if (capKind === 0) g.add(msph(0.11, notchColor, { y: 2.02, emissive: notchColor, emissiveIntensity: 0.5 }));
+  else if (capKind === 1) g.add(mbox(0.3, 0.06, 0.06, notchColor, { y: 2.02, ry: 0.6 }));
+  else if (capKind === 2) g.add(mcyl(0.14, 0.14, 0.05, notchColor, { y: 2.02 }));
   // 动势弧线：方向与高度随词变
   const curve = new THREE.Mesh(
     new THREE.TorusGeometry(0.26 + (h % 3) * 0.05, 0.022, 6, 14, Math.PI * (0.7 + (h % 4) * 0.1)),
@@ -405,20 +447,84 @@ function shapeConnector(g, s) {
   return 1.5;
 }
 
-/** 抽象词：隐喻塔（一根立柱 + 顶上的发光球，等待学习者自己挂联想图） */
+/** 抽象词：隐喻塔（一根短柱 + 顶上的发光球，等学习者自己挂联想图）。
+ *  第一版做到 3.7m 高、1891 根挤在一条街上，看上去像一片巨型蘑菇林，把天际线全挡住了。
+ *  现在压到 1.9m 左右，并按词哈希在四种塔形之间变体，让它们像「一排小灯」而不是「一片巨塔」。 */
 function shapeAbstract(g, s) {
-  g.add(mcyl(0.5, 0.75, 0.4, 0x9a9384, { y: 0.2, seg: 8, flat: true }));
-  g.add(mcyl(0.24, 0.35, 2.6, 0xb9a98f, { y: 1.7, seg: 8 }));
-  g.add(msph(0.36, 0xfff2c0, { y: 3.25, emissive: 0xffd76a, emissiveIntensity: 0.8 }));
-  return 3.7;
+  const h = s._h || 0;
+  const variant = h % 4;
+  const stone = [0xb9a98f, 0xa89e8c, 0xc4b9a5, 0x9a9384][h % 4];
+  const glow = [0xfff2c0, 0xffe0a8, 0xd8e8ff, 0xffd0c0][(h >> 3) % 4];
+  g.add(mcyl(0.34, 0.5, 0.28, 0x8d8677, { y: 0.14, seg: 8, flat: true }));
+  if (variant === 0) {
+    // 细柱 + 顶球
+    g.add(mcyl(0.14, 0.2, 1.25, stone, { y: 0.85, seg: 8 }));
+    g.add(msph(0.2, glow, { y: 1.62, emissive: glow, emissiveIntensity: 0.9 }));
+    return 1.9;
+  }
+  if (variant === 1) {
+    // 粗短柱 + 顶球（敦实）
+    g.add(mcyl(0.24, 0.3, 0.95, stone, { y: 0.7, seg: 8 }));
+    g.add(msph(0.26, glow, { y: 1.3, emissive: glow, emissiveIntensity: 0.9 }));
+    return 1.6;
+  }
+  if (variant === 2) {
+    // 三棱小塔
+    g.add(mcone(0.32, 1.35, stone, { y: 0.9, seg: 3 }));
+    g.add(msph(0.17, glow, { y: 1.62, emissive: glow, emissiveIntensity: 0.9 }));
+    return 1.85;
+  }
+  // 双柱门（像一座小拱）
+  for (const dx of [-0.22, 0.22]) g.add(mcyl(0.09, 0.11, 1.15, stone, { x: dx, y: 0.78, seg: 6 }));
+  g.add(mbox(0.62, 0.1, 0.14, stone, { y: 1.38 }));
+  g.add(msph(0.16, glow, { y: 1.55, emissive: glow, emissiveIntensity: 0.9 }));
+  return 1.8;
 }
 
-/** 石碑（兜底，也是「动作碑」的基座） */
+/** 石碑（兜底）。碑林里有 2000+ 个概念词，若全用同一块灰石板，
+ *  走进去就是一片一模一样的墓碑——这正是「丑陋」的来源。
+ *  按词的哈希在 5 种碑形之间变体，并改变高度、宽度、石材颜色与刻痕。 */
 function shapeStele(g, s) {
-  g.add(mbox(0.9, 0.18, 0.6, 0x8d8677, { y: 0.09 }));
-  g.add(mbox(0.66, 1.7, 0.24, 0xa9a294, { y: 1.0 }));
-  g.add(mcyl(0.33, 0.33, 0.24, 0xa9a294, { y: 1.85, rx: Math.PI / 2, z: 0.0 }));
-  return 2.1;
+  const h = s._h || 0;
+  const variant = h % 5;
+  const stone = [0xa9a294, 0x9a9384, 0xb3aa9a, 0x8f8878, 0xbdb4a2][h % 5];
+  const baseY = 0.09;
+  g.add(mbox(0.86 + (h % 3) * 0.12, 0.16, 0.56, 0x8d8677, { y: baseY }));
+
+  if (variant === 0) {
+    // 方碑（略高）
+    const hh = 1.45 + (h % 7) * 0.09;
+    g.add(mbox(0.62, hh, 0.22, stone, { y: baseY + hh / 2 + 0.08 }));
+    g.add(mbox(0.68, 0.1, 0.26, stone, { y: baseY + hh + 0.13 }));
+    return baseY + hh + 0.2;
+  }
+  if (variant === 1) {
+    // 圆头碑
+    const hh = 1.5;
+    g.add(mbox(0.58, hh, 0.22, stone, { y: baseY + hh / 2 + 0.08 }));
+    g.add(mcyl(0.29, 0.29, 0.22, stone, { y: baseY + hh + 0.08, rx: Math.PI / 2 }));
+    return baseY + hh + 0.38;
+  }
+  if (variant === 2) {
+    // 尖顶碑（像一支石笔）
+    const hh = 1.7;
+    g.add(mbox(0.5, hh, 0.2, stone, { y: baseY + hh / 2 + 0.08 }));
+    g.add(mcone(0.34, 0.5, stone, { y: baseY + hh + 0.32, seg: 4 }));
+    return baseY + hh + 0.6;
+  }
+  if (variant === 3) {
+    // 叠石（三块石头摞起来，最矮最敦实）
+    const s1 = 0.52 + (h % 4) * 0.05;
+    g.add(new THREE.Mesh(new THREE.IcosahedronGeometry(s1, 0), mat(stone, { flat: true })).translateY(baseY + s1 * 0.7));
+    g.add(new THREE.Mesh(new THREE.IcosahedronGeometry(s1 * 0.72, 0), mat(stone, { flat: true })).translateY(baseY + s1 * 1.7).translateX(0.1));
+    g.add(new THREE.Mesh(new THREE.IcosahedronGeometry(s1 * 0.5, 0), mat(stone, { flat: true })).translateY(baseY + s1 * 2.4).translateX(-0.08));
+    return baseY + s1 * 3;
+  }
+  // 残碑（断了一半，斜插在地里）
+  const hh = 0.95 + (h % 5) * 0.08;
+  g.add(mbox(0.6, hh, 0.22, stone, { y: baseY + hh / 2, rz: 0.08 + (h % 4) * 0.03 }));
+  g.add(mbox(0.42, 0.16, 0.19, stone, { x: 0.22, y: baseY + hh * 0.55, rz: -0.22, z: 0.02 }));
+  return baseY + hh + 0.2;
 }
 
 /**
@@ -438,16 +544,16 @@ function buildEntity(item) {
 
   if (type === 'entity') {
     switch (shape) {
-      case 'animal': height = shapeAnimal(g); break;
-      case 'plant': height = shapePlant(g); break;
-      case 'food': height = shapeFood(g); break;
-      case 'building': height = shapeBuilding(g); break;
-      case 'tool': height = shapeTool(g); break;
-      case 'vehicle': height = shapeVehicle(g); break;
-      case 'person': height = shapePerson(g); break;
-      case 'body': height = shapeBody(g); break;
-      case 'nature': height = shapeNature(g); break;
-      case 'place': height = shapePlace(g); break;
+      case 'animal': height = shapeAnimal(g, spec); break;
+      case 'plant': height = shapePlant(g, spec); break;
+      case 'food': height = shapeFood(g, spec); break;
+      case 'building': height = shapeBuilding(g, spec); break;
+      case 'tool': height = shapeTool(g, spec); break;
+      case 'vehicle': height = shapeVehicle(g, spec); break;
+      case 'person': height = shapePerson(g, spec); break;
+      case 'body': height = shapeBody(g, spec); break;
+      case 'nature': height = shapeNature(g, spec); break;
+      case 'place': height = shapePlace(g, spec); break;
       default: height = shapeStele(g); break;
     }
   } else if (type === 'animation') {
@@ -524,7 +630,7 @@ function buildDistrictPads() {
   const palette = [0x6f7f52, 0x77805a, 0x6a7a52, 0x7d8260, 0x6e7a58, 0x748055];
   S.zones.forEach((z, i) => {
     const geo = new THREE.CircleGeometry(z.r + 3, 40);
-    const m = new THREE.Mesh(geo, mat(palette[i % palette.length], { rough: 1, transparent: true, opacity: 0.55 }));
+    const m = new THREE.Mesh(geo, mat(palette[i % palette.length], { rough: 1 }));
     m.rotation.x = -Math.PI / 2;
     m.position.set(z.x, groundY(z.x, z.z) + 0.04, z.z);
     m.renderOrder = -1;
@@ -589,19 +695,26 @@ async function loadState() {
 }
 
 /** 拉一片街区的物件（只拉一次） */
+/** 正在拉的街区（防止同一帧内重复请求）；拉到才算 loaded。 */
+const pendingZones = new Set();
+
 async function loadZone(zoneName) {
-  if (S.loadedZones.has(zoneName)) return;
-  S.loadedZones.add(zoneName);
+  if (!zoneName) return;
+  if (S.loadedZones.has(zoneName) || pendingZones.has(zoneName)) return;
+  pendingZones.add(zoneName);
   try {
     const data = await api('/api/palace/world?zones=' + encodeURIComponent(zoneName), { method: 'GET' });
     for (const it of (data.items || [])) {
+      if (S.meshes.has(it.word)) continue;
       S.items.push(it);
       spawnEntity(it);
     }
+    S.loadedZones.add(zoneName);          // 只有真拉到才标记
     updateHud();
   } catch (e) {
-    S.loadedZones.delete(zoneName);
     console.warn('zone load failed', zoneName, e.message);
+  } finally {
+    pendingZones.delete(zoneName);
   }
 }
 
@@ -767,6 +880,34 @@ function pickEntityAt(ev) {
     if (d < bd) { bd = d; best = e; }
   }
   return bd < 6 ? best : null;
+}
+
+/** 找一个离目标 (tx,tz) 约 dist 米、且不压在别的物件里的落脚点。
+ *  世界有 6000 件物件，直接落到「目标 + 3.4m」很容易正好站在另一件物件里，
+ *  实测就会出现「被一块碑贴脸挡住整个视野」。绕一圈挑最空的点。 */
+function findClearSpot(tx, tz, dist, zoneName) {
+  const avoid = 1.2;
+  // 只在这一圈里挑「不压物件」的点，并且优先挑 z 方向偏南（相机面向 -z，正好看着目标）。
+  // 第一版允许整圈任意方位，结果经常站在目标背后，画面里根本看不到它。
+  let best = null, bestScore = -Infinity;
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    const x = tx + Math.cos(a) * dist;
+    const z = tz + Math.sin(a) * dist;
+    let clear = Infinity;
+    for (const e of entities) {
+      if (!e.group.visible) continue;
+      // 只避让「同一个街区」的物件：跨街区避让会把相机推到几百米外的碑林里
+      if (zoneName && e.item.zone !== zoneName) continue;
+      const d = Math.hypot(e.item.x - x, e.item.z - z);
+      if (d < clear) clear = d;
+    }
+    // 站在目标南侧（z 更大）时，相机朝 -z 就能看到目标；偏离南侧越多扣分越多
+    const southBias = (z - tz) / dist;         // -1..1
+    const score = Math.min(clear, 5) * 10 + southBias * 8;
+    if (clear > avoid && score > bestScore) { bestScore = score; best = { x, z }; }
+  }
+  return best || { x: tx, z: tz + dist };
 }
 
 function pickGround(ev) {
@@ -1410,6 +1551,9 @@ function bindUI() {
 
   $('btnFind').addEventListener('click', doFind);
   $('findInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) doFind(); });
+  // 帮助遮罩会挡住顶部搜索框的点击（实测点不到「带我去」）：
+  // 一碰搜索框就收起帮助，别让一个说明层拦住功能。
+  $('findInput').addEventListener('focus', () => { $('helpBox').hidden = true; });
 
   window.addEventListener('keydown', (e) => {
     if (e.code === 'Space' && S.reviewOpen && !S.revealed) {
@@ -1436,9 +1580,15 @@ async function doFind() {
     const hit = data.exact || (data.prefix && data.prefix[0]);
     if (!hit) { toastLine('世界里没有这个词'); return; }
     await loadZone(hit.zone);
-    S.cam.x = hit.x; S.cam.z = hit.z + 3.4;
+    // 物件可能还没建出来（街区是异步拉的）：再等一小会儿，仍没有就补拉一次
+    for (let i = 0; i < 40 && !S.meshes.has(hit.word); i++) await new Promise(r => setTimeout(r, 100));
+    if (!S.meshes.has(hit.word)) await loadZone(hit.zone);
+    for (let i = 0; i < 40 && !S.meshes.has(hit.word); i++) await new Promise(r => setTimeout(r, 100));
+    // 落点要退到一个空处：直接落在 (x, z+3.4) 可能正站在别的物件里（实测被一块碑贴脸挡住）
+    const spot = findClearSpot(hit.x, hit.z, 3.6, hit.zone);
+    S.cam.x = spot.x; S.cam.z = spot.z;
     S.cam.y = groundY(S.cam.x, S.cam.z);
-    S.cam.yaw = Math.PI;
+    S.cam.yaw = Math.atan2(-(hit.x - S.cam.x), -(hit.z - S.cam.z));
     S.mapMode = false;
     const rec = S.meshes.get(hit.word);
     if (rec) openEntity(rec);

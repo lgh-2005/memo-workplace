@@ -26,7 +26,7 @@ function rnd(str, salt = '') {
 
 /** 每个物件占的地面面积（m²）：太小会点不中、看着像一堵墙，太大会让世界无边无际。
  *  14 m² ≈ 3.7m×3.7m 见方，走进去能看清每个物件，也不至于走半天遇不到一个词。 */
-const AREA_PER_ITEM = 14;
+const AREA_PER_ITEM = 26;
 
 /** 一个街区的默认半径 */
 const ZONE_R = 30;
