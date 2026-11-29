@@ -1,4 +1,4 @@
-/* 单词记忆宫殿 · 子应用样式（v4.9.0）
+/* 单词记忆宫殿 · 子应用样式（v5.0.0 开放世界）
  * 与主站同源的晨雾语言：暖纸底、砖红强调、楷体标题；面板半透明纸面。
  * 注意：本文件只服务 /palace/ 子应用，不复用 mist.css（子应用独立加载，避免把主站 200KB 样式拖进来）。
  */
@@ -34,7 +34,7 @@ html, body {
   margin: 0;
   height: 100%;
   overflow: hidden;
-  background: var(--night);
+  background: #c9cbc0;
   color: var(--ink);
   font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   -webkit-tap-highlight-color: transparent;
@@ -58,9 +58,10 @@ html, body {
   letter-spacing: 0.02em;
   z-index: 20;
 }
-.hud-left { display: flex; align-items: center; gap: 6px; text-shadow: 0 1px 3px rgba(0,0,0,.5); }
+.hud-left { display: flex; align-items: center; gap: 6px; text-shadow: 0 1px 3px rgba(0,0,0,.5); flex-wrap: wrap; }
 .hud-left .dot { opacity: 0.45; }
-.hud-right { display: flex; gap: 8px; }
+.hud-near { opacity: 0.85; font-variant-numeric: tabular-nums; }
+.hud-right { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 /* 作者样式的 display:flex 会盖过浏览器默认的 [hidden]{display:none}，
    所以凡是会被 hidden 的元素都必须显式写一条覆盖规则。
    这里曾经漏掉 #hud：未登录 / 打开失败时载入卡片已经报错，HUD 却还露着
@@ -81,6 +82,7 @@ html, body {
   cursor: pointer;
   backdrop-filter: blur(8px);
   transition: background 0.18s ease, transform 0.12s ease;
+  white-space: nowrap;
 }
 .pill:hover { background: rgba(20, 18, 16, 0.6); }
 .pill:active { transform: scale(0.97); }
@@ -128,12 +130,14 @@ html, body {
 .overlay[hidden] { display: none; }
 
 .boot-card {
-  width: min(440px, 100%);
+  width: min(460px, 100%);
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: 22px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.34);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
 }
 .boot-title {
   font-family: "Songti SC", "STSong", Georgia, serif;
@@ -145,7 +149,7 @@ html, body {
 .help .help-list { margin: 12px 0 16px; padding-left: 20px; line-height: 2; font-size: 13.5px; color: var(--ink); }
 .help .help-list b { color: var(--brick); }
 
-.row { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
+.row { display: flex; gap: 8px; margin-top: 12px; align-items: center; flex-wrap: wrap; }
 .row.center { justify-content: center; }
 
 /* ---------- 视角提示 ---------- */
@@ -164,7 +168,13 @@ html, body {
   font-size: 12.5px;
   z-index: 22;
   backdrop-filter: blur(8px);
+  max-width: calc(100vw - 28px);
+  /* 手机上这条提示横在屏幕下方，曾经整块吃掉「点地面走过去」的点击
+     （实测 elementFromPoint 在 y=720 命中的是 #lockHint）。
+     提示本身不该挡路：容器穿透，只有里面的按钮接收点击。 */
+  pointer-events: none;
 }
+.hint .pill { pointer-events: auto; }
 .hint[hidden] { display: none; }
 
 /* ---------- 准星 ---------- */
@@ -216,13 +226,59 @@ html, body {
   opacity: 0.9;
 }
 
+/* ---------- 鸟瞰条 ---------- */
+.map-bar {
+  position: fixed;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  background: rgba(20, 18, 16, 0.8);
+  color: #fff;
+  border-radius: 18px;
+  font-size: 12.5px;
+  z-index: 26;
+  backdrop-filter: blur(8px);
+  max-width: calc(100vw - 24px);
+  width: max-content;
+}
+.map-bar[hidden] { display: none; }
+.map-bar-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: center; }
+.map-title { font-weight: 600; letter-spacing: 0.06em; }
+.map-stat { opacity: 0.82; }
+.map-tip { opacity: 0.62; }
+.map-zones { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.map-zones .pill { font-size: 12px; padding: 0 12px; min-height: 36px; }
+.zone-pill { background: rgba(255, 255, 255, 0.1); }
+
+/* ---------- 轻提示 ---------- */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 84px;
+  transform: translateX(-50%);
+  padding: 9px 18px;
+  background: rgba(20, 18, 16, 0.84);
+  color: #fff;
+  border-radius: 999px;
+  font-size: 13px;
+  z-index: 28;
+  backdrop-filter: blur(6px);
+  max-width: calc(100vw - 32px);
+  text-align: center;
+}
+.toast[hidden] { display: none; }
+
 /* ---------- 侧面板 ---------- */
 .panel {
   position: fixed;
   right: 14px;
   top: 62px;
   bottom: 14px;
-  width: min(380px, calc(100vw - 28px));
+  width: min(392px, calc(100vw - 28px));
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -275,6 +331,7 @@ html, body {
 .tag:empty { display: none; }
 
 .cands { display: flex; flex-direction: column; gap: 8px; }
+.cands[hidden] { display: none; }
 .cand {
   text-align: left;
   font: inherit;
@@ -298,6 +355,41 @@ html, body {
   margin-right: 6px;
 }
 .cand .cand-hook { display: block; font-size: 11.5px; color: var(--ink-soft); margin-top: 4px; }
+
+/* ---------- 生图 → 3D ---------- */
+.imgbox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px dashed var(--line);
+  padding-top: 12px;
+}
+.imgbox[hidden] { display: none; }
+.imgbox-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.imgbox-title { font-size: 12px; color: var(--ink-soft); }
+.mini-select {
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--paper-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+  min-height: 34px;
+}
+.imgbox-body { display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; }
+.img-preview {
+  width: 116px; height: 116px;
+  object-fit: cover;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper-2);
+  flex: 0 0 auto;
+}
+.img-preview[hidden] { display: none; }
+.imgbox-actions { display: flex; flex-direction: column; gap: 8px; flex: 1 1 140px; min-width: 140px; }
+.imgbox-actions .pill { width: 100%; }
+.imgbox-actions .pill[hidden] { display: none; }
 
 .swap { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
 .swap label { font-size: 12px; color: var(--ink-soft); }
@@ -342,9 +434,12 @@ html, body {
     top: auto;
     bottom: 8px;
     width: auto;
-    max-height: 62vh;
+    max-height: 66vh;
   }
   .hud-left { font-size: 12px; }
-  #hud { padding: 8px 10px; }
+  #hud { padding: 8px 10px; align-items: flex-start; }
+  .hud-right .pill { font-size: 12px; padding: 0 10px; }
   .prompt { top: 52%; }
+  .map-bar { font-size: 11.5px; gap: 8px; padding: 8px 10px; }
+  .img-preview { width: 92px; height: 92px; }
 }

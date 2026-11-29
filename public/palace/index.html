@@ -13,20 +13,24 @@
 <div id="boot" class="overlay center">
   <div class="boot-card">
     <div class="boot-title">单词记忆宫殿</div>
-    <div class="boot-sub" id="bootMsg">正在打开房间…</div>
+    <div class="boot-sub" id="bootMsg">正在铺开这片谷地…</div>
   </div>
 </div>
 
 <!-- 顶部状态条 -->
 <header id="hud" hidden>
   <div class="hud-left">
-    <span id="hudRoom">门厅</span>
+    <span id="hudRoom">旷野</span>
     <span class="dot">·</span>
     <span id="hudCount">0 / 0</span>
     <span class="dot">·</span>
     <span id="hudDue">0 词到期</span>
+    <span class="dot">·</span>
+    <span id="hudNear" class="hud-near">—</span>
   </div>
   <div class="hud-right">
+    <button id="btnAddSlot" type="button" class="pill">在脚下立编号</button>
+    <button id="btnMap" type="button" class="pill">鸟瞰 M</button>
     <button id="btnReview" type="button" class="pill solid">开始复习</button>
     <button id="btnHelp" type="button" class="pill">操作</button>
   </div>
@@ -47,6 +51,20 @@
   <span id="proxLabel"></span>
   <span class="key">E</span>
 </div>
+
+<!-- 鸟瞰条 -->
+<div id="mapBar" class="map-bar" hidden>
+  <div class="map-bar-row">
+    <span class="map-title">鸟瞰全谷</span>
+    <span id="mapStat" class="map-stat"></span>
+    <span class="map-tip">点地图任意位置直接落过去</span>
+    <button id="btnMapExit" type="button" class="pill">回到地面</button>
+  </div>
+  <div id="mapZones" class="map-zones"></div>
+</div>
+
+<!-- 轻提示 -->
+<div id="toast" class="toast" hidden></div>
 
 <!-- 槽位面板 -->
 <aside id="slotPanel" class="panel" hidden>
@@ -75,6 +93,27 @@
   </div>
 
   <div id="candBox" class="cands" hidden></div>
+
+  <!-- v5.0.0：生图 → 3D -->
+  <section id="imgBox" class="imgbox" hidden>
+    <div class="imgbox-head">
+      <span class="imgbox-title">把联想画出来 · 立成 3D</span>
+      <select id="imgStyle" class="mini-select" aria-label="画风">
+        <option value="ink">水墨</option>
+        <option value="realistic">写实</option>
+        <option value="cartoon">卡通</option>
+        <option value="ready3d">3D 素材</option>
+      </select>
+    </div>
+    <div class="imgbox-body">
+      <img id="imgPreview" class="img-preview" alt="这一处的联想图" hidden>
+      <div class="imgbox-actions">
+        <button id="btnGenImage" type="button" class="pill solid">让 AI 画出来</button>
+        <button id="btnMesh" type="button" class="pill" hidden>立成 3D</button>
+      </div>
+    </div>
+    <div id="imgMsg" class="msg"></div>
+  </section>
 
   <div class="swap">
     <label for="swapInput">换成别的词放到这里</label>
@@ -130,12 +169,14 @@
   <div class="boot-card help">
     <div class="boot-title">怎么走</div>
     <ul class="help-list">
-      <li><b>W A S D</b> 或方向键：前后左右</li>
+      <li><b>W A S D</b> 或方向键：随意走；按住 <b>Shift</b> 跑</li>
       <li><b>鼠标</b>：转头（第一人称需点一次画面；本机 / HTTPS 下可用）</li>
       <li><b>拖动</b>：外网 HTTP 下改用拖动转头，或点地面直接走过去</li>
       <li><b>E</b> 或点编号：打开这个位置的词</li>
+      <li><b>G</b> 或「在脚下立编号」：走到哪记到哪，自己加一个位置</li>
+      <li><b>M</b>：鸟瞰全谷，点一下直接过去　<b>V</b>：切换显示词名</li>
       <li><b>R</b>：开始 / 继续复习　<b>Esc</b>：关闭面板</li>
-      <li><b>M</b>：鸟瞰全屋，点一下直接过去</li>
+      <li>面板里：先写联想 →「让 AI 画出来」→「立成 3D」，图会变成一块浮雕立在编号旁</li>
     </ul>
     <div class="row center">
       <button id="btnHelpClose" type="button" class="pill solid">知道了</button>

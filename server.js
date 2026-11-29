@@ -778,6 +778,18 @@ function appendErrorLog(entry) {
 /* v2.8.0：日志版块——开发日志（内置，随版本更新）+ 使用日志（人工维护，data/logs.json） */
 const DEV_LOG = [
   {
+    version: '5.0.0', date: '2026-11-29', title: '记忆宫殿·开放世界 · 生图到 3D',
+    items: [
+      '上一版还是「一间一间房间排开、走进去看编号」，用户明确不认可：要的是能随意探索的开放世界。本版把整个几何层重写——不再有房间、走廊、门洞，改成一座连续的谷地（半径 56 米）：起伏地形、六个散落的地标区域（晨雾渡口 / 旧镇市集 / 石阶山道 / 湖畔书亭 / 松林小径 / 山脊石堆）、树与石的散布、雾与天空渐变。想往哪走就往哪走。',
+      '槽位从「房间 + 标签」改成自由世界坐标（x / z / 区域）。默认布局变成六个区域各六个编号，位置是弧线散开而不是等距一字排开；旧版 schema 1 数据自动迁到开放世界坐标，不需要你重新摆。',
+      '新增「在脚下立一个编号」：走到哪记到哪，服务端夹在世界半径内、拒绝离已有编号太近的点（否则两个编号叠在一起必然点不中）。',
+      '接上生图管道：每个编号都能把你自己那版联想渲染成图（四种风格：水墨 / 写实 / 卡通 / 3D 素材），落本地 /images/ 并挂在编号上。生图只渲染你已经拍板的那段文字，不替你想联想。',
+      '接上「图片 → 3D」：确认后子应用把那张图贴成一块带倒角的立体浮雕（自发光边缘 + 轻微起伏），立在编号旁边的地面上。未配置生图服务商时一律优雅提示，不阻断放词与复习。',
+      '开放世界配套的导航：M 键鸟瞰全谷（俯视地图，点一下直接落过去）、V 键切换「看标签 / 只看编号」、HUD 显示当前区域与最近的编号方向、R 键随时复习。手机端同样支持拖动转头 + 轻点地面走过去。',
+      '复习不再把人「瞬移」到编号正面：走进复习时相机平滑走到编号前方，保留你在世界里的方位感。',
+    ],
+  },
+  {
     version: '4.9.1', date: '2026-11-28', title: '记忆宫殿修复 · 操作真的接上了',
     items: [
       '修掉真缺陷：3D 子应用里的输入绑定函数写好了却从未被调用——键盘走动、拖动转头、点地面走过去、触摸操作全部没绑事件。用户进到宫殿里只能站着看，连「点编号把词放进去」这个唯一入口都点不开，整个功能等于不可用。',
@@ -7249,26 +7261,83 @@ function settleMethodRound(round) {
 /*    但背单词要同时钩住词形/发音/词义，纯人肉产出效率过低——改为        */
 /*    「AI 给料 + 人拍板」，拍板这一步保留。                              */
 /* ------------------------------------------------------------------ */
-const PALACE_SCHEMA = 1;
+const PALACE_SCHEMA = 2;            // v5.0.0：开放世界，槽位带自由坐标（x / z / zone）
+const PALACE_SCHEMA_V1 = 1;         // v4.9.x：只有「房间 + 标签」，读取时自动迁到开放世界
 const PALACE_MAX_SLOTS = 60;
 const PALACE_MAX_LABEL = 40;
+const PALACE_MAX_ZONE = 40;
 const PALACE_MNEMONIC_MAX = 300;
 const PALACE_ROUTES = new Set(['origin', 'sound', 'scene']);
+const PALACE_WORLD_RADIUS = 56;     // 开放世界半径（米），与子应用的地形边界一致
+const PALACE_IMAGE_STYLES = ['ink', 'realistic', 'cartoon', 'ready3d'];
+const PALACE_IMAGE_STYLE_PROMPTS = {
+  ink: 'Chinese ink-wash illustration, muted paper tones, soft brush strokes, misty',
+  realistic: 'photorealistic scene, natural light, shallow depth of field',
+  cartoon: 'bright cartoon illustration, bold clean outlines, saturated colors',
+  ready3d: 'a single isolated object on a plain seamless background, soft studio light, 3D-ready',
+};
 
-function palaceDefaultLayout() {
-  const rooms = [
-    ['门厅', ['门后的鞋柜', '挂衣钩', '穿衣镜']],
-    ['客厅', ['沙发扶手', '茶几中央', '电视柜顶', '窗台']],
-    ['厨房', ['冰箱门', '灶台', '水槽上方']],
-    ['书房', ['书桌台灯下', '书架第二层']],
-  ];
+/* v5.0.0：开放世界不再「一间一间排开」，而是六个散落的区域。
+ * 每个区域有自己的地标（渡口木栈 / 市集棚子 / 石阶 / 书亭 / 松林 / 石堆），
+ * 位置给的是世界坐标（米），子应用按同一套坐标种地形、摆地标、放编号。 */
+const PALACE_ZONE_DEFS = [
+  { name: '晨雾渡口', cx: -26, cz: 18, labels: ['系船的木桩', '湿漉漉的跳板', '挂灯的棚柱', '堆着渔网的木箱', '石砌的埠头', '雾里的旧船桨'] },
+  { name: '旧镇市集', cx: 3, cz: 27, labels: ['卖花的木摊', '挂满风铃的棚角', '秤砣压着的账本', '装苹果的藤筐', '染布坊的染缸', '石井边的水桶'] },
+  { name: '石阶山道', cx: 31, cz: 11, labels: ['第三级石阶', '长满青苔的界碑', '半山的木栏', '歇脚的石凳', '刻字的崖壁', '通向山脊的拐角'] },
+  { name: '湖畔书亭', cx: 27, cz: -21, labels: ['亭中的石桌', '摊开的书页', '檐下风铃', '水边的芦苇', '倒影里的桥洞', '晒书的竹架'] },
+  { name: '松林小径', cx: -7, cz: -29, labels: ['第一棵老松', '横倒的枯木', '岔路口的指路牌', '覆满松针的土坡', '林间空地', '苔石上的蘑菇'] },
+  { name: '山脊石堆', cx: -33, cz: -13, labels: ['最高的那块石头', '风化的石缝', '系着褪色布条的木杆', '俯瞰全谷的崖边', '背风的石窝', '下山的路口'] },
+];
+
+function palaceZoneSlots() {
   const slots = [];
-  rooms.forEach(([room, labels], ri) => {
-    labels.forEach((label, si) => {
-      slots.push({ id: `r${ri + 1}s${si + 1}`, room, label });
+  PALACE_ZONE_DEFS.forEach((z, zi) => {
+    const n = z.labels.length;
+    z.labels.forEach((label, si) => {
+      // 同一区域的编号绕着地标散成一圈（半径按序号错开，不是等距一字排开），
+      // 这样走进任何一个区域，编号都在四周而不是排成一条线。
+      const ang = (si / n) * Math.PI * 2 + zi * 0.7;
+      const rad = 2.9 + ((si * 7 + zi * 3) % 5) * 0.45;
+      const x = Math.round((z.cx + Math.cos(ang) * rad) * 100) / 100;
+      const zz = Math.round((z.cz + Math.sin(ang) * rad * 0.92) * 100) / 100;
+      slots.push({ id: `z${zi + 1}s${si + 1}`, zone: z.name, label, x, z: zz });
     });
   });
-  return { name: '我的宫殿', slots };
+  return slots;
+}
+
+function palaceDefaultLayout() {
+  return { name: '我的宫殿', slots: palaceZoneSlots() };
+}
+
+/** 世界坐标落在哪个区域（最近区域中心），用于「走到哪记到哪」时自动起名。 */
+function palaceZoneNameAt(x, z) {
+  let best = PALACE_ZONE_DEFS[0].name, bestD = Infinity;
+  for (const zone of PALACE_ZONE_DEFS) {
+    const d = Math.hypot(zone.cx - x, zone.cz - z);
+    if (d < bestD) { bestD = d; best = zone.name; }
+  }
+  return best;
+}
+
+/** v4.9.x 的「门厅/客厅/厨房/书房」映射到开放世界的对应区域，老数据也能落在像样的地标旁。 */
+const PALACE_LEGACY_ROOM_ZONES = {
+  门厅: '晨雾渡口',
+  客厅: '旧镇市集',
+  厨房: '石阶山道',
+  书房: '湖畔书亭',
+  卧室: '松林小径',
+};
+
+function legacySlotCoord(index, zoneName) {
+  const zone = PALACE_ZONE_DEFS.find(z => z.name === zoneName) || PALACE_ZONE_DEFS[index % PALACE_ZONE_DEFS.length];
+  const ang = (index * 2.39996) % (Math.PI * 2);
+  const rad = 2.6 + (index % 4) * 0.9;
+  return {
+    zone: zone.name,
+    x: Math.round((zone.cx + Math.cos(ang) * rad) * 100) / 100,
+    z: Math.round((zone.cz + Math.sin(ang) * rad * 0.8) * 100) / 100,
+  };
 }
 
 function emptyPalace() {
@@ -7276,27 +7345,43 @@ function emptyPalace() {
   return { schemaVersion: PALACE_SCHEMA, createdAt: atIso, updatedAt: atIso, layout: palaceDefaultLayout(), occupied: {} };
 }
 
-/** 结构校验：备份/恢复/自动备份三处共用，形状不符一律跳过而不是写坏数据。 */
+/** 结构校验：备份/恢复/自动备份三处共用，形状不符一律跳过而不是写坏数据。
+ *  v5.0.0 起接受旧版 schema 1（房间式），由 loadPalace 自动迁到开放世界坐标。 */
 function isPalaceShape(obj) {
   if (!obj || typeof obj !== 'object') return false;
-  if (obj.schemaVersion !== PALACE_SCHEMA) return false;
+  if (obj.schemaVersion !== PALACE_SCHEMA && obj.schemaVersion !== PALACE_SCHEMA_V1) return false;
   if (!obj.layout || !Array.isArray(obj.layout.slots)) return false;
   if (!obj.occupied || typeof obj.occupied !== 'object' || Array.isArray(obj.occupied)) return false;
   return true;
 }
 
+/** 槽位归一化：缺坐标（旧版数据 / 手改坏）按「区域 + 序号」确定性地补一个坐标，
+ *  保证同一份数据每次加载落点一致；坐标一律夹在世界半径内。 */
 function normalizePalaceSlots(raw) {
   const seen = new Set();
   const out = [];
+  let fallbackIdx = 0;
   for (const s of (Array.isArray(raw) ? raw : [])) {
     if (!s || typeof s !== 'object') continue;
     const id = String(s.id || '').trim().slice(0, 24);
     if (!id || seen.has(id)) continue;
     const label = String(s.label || '').trim().slice(0, PALACE_MAX_LABEL);
-    const room = String(s.room || '').trim().slice(0, PALACE_MAX_LABEL);
     if (!label) continue;
+    const roomRaw = String(s.room || '').trim();
+    const zoneRaw = String(s.zone || '').trim() || (roomRaw ? (PALACE_LEGACY_ROOM_ZONES[roomRaw] || roomRaw) : '');
+    let zone = zoneRaw.slice(0, PALACE_MAX_ZONE);
+    let x = Number(s.x);
+    let z = Number(s.z);
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !zone) {
+      const auto = legacySlotCoord(fallbackIdx, zone || PALACE_ZONE_DEFS[fallbackIdx % PALACE_ZONE_DEFS.length].name);
+      if (!zone) zone = auto.zone;
+      if (!Number.isFinite(x)) x = auto.x;
+      if (!Number.isFinite(z)) z = auto.z;
+    }
+    fallbackIdx += 1;
+    const clamp = (v) => Math.round(Math.max(-PALACE_WORLD_RADIUS, Math.min(PALACE_WORLD_RADIUS, v)) * 100) / 100;
     seen.add(id);
-    out.push({ id, room: room || '房间', label });
+    out.push({ id, zone: zone || '旷野', label, x: clamp(x), z: clamp(z) });
     if (out.length >= PALACE_MAX_SLOTS) break;
   }
   return out;
@@ -7324,6 +7409,9 @@ function loadPalace() {
     if (!validIds.has(slotId) || !v || typeof v !== 'object') continue;
     const word = String(v.word || '').trim();
     if (!word) continue;
+    // v5.0.0：一个位置可以带一张「生图」——落盘的是本地 /images/xxx，
+    // 子应用拿它贴成一块立体浮雕挂在编号上（图片 → 3D 的那一段）。
+    const imageUrl = typeof v.imageUrl === 'string' && /^\/images\/[\w.\-]+$/.test(v.imageUrl) ? v.imageUrl.slice(0, 200) : null;
     p.occupied[slotId] = {
       word,
       gloss: String(v.gloss || '').slice(0, 200),
@@ -7331,7 +7419,10 @@ function loadPalace() {
       mnemonic: String(v.mnemonic || '').slice(0, PALACE_MNEMONIC_MAX),
       route: PALACE_ROUTES.has(v.route) ? v.route : 'scene',
       hook: String(v.hook || '').slice(0, 120),
-      imagePath: typeof v.imagePath === 'string' ? v.imagePath.slice(0, 200) : null,
+      imageUrl,
+      imagePrompt: imageUrl ? String(v.imagePrompt || '').slice(0, 400) : '',
+      imageStyle: imageUrl && PALACE_IMAGE_STYLES.includes(v.imageStyle) ? v.imageStyle : (imageUrl ? 'ink' : ''),
+      meshReady: !!(imageUrl && v.meshReady),
       assignedAt: typeof v.assignedAt === 'string' ? v.assignedAt : new Date().toISOString(),
       lastSeenAt: typeof v.lastSeenAt === 'string' ? v.lastSeenAt : null,
     };
@@ -10174,6 +10265,16 @@ async function handleRequest(req, res) {
           ok: true,
           palace,
           stats: palaceStats(palace),
+          // v5.0.0：开放世界——前端按同一套区域中心种地形与地标，
+          // 槽位坐标是绝对世界坐标（米），不再有「房间序号」这层映射。
+          world: {
+            radius: PALACE_WORLD_RADIUS,
+            zones: PALACE_ZONE_DEFS.map(z => ({ name: z.name, x: z.cx, z: z.cz })),
+          },
+          imageStyles: PALACE_IMAGE_STYLES.map(id => ({
+            id,
+            label: { ink: '水墨', realistic: '写实', cartoon: '卡通', ready3d: '3D 素材' }[id],
+          })),
           routes: [
             { id: 'origin', label: '词源' },
             { id: 'sound', label: '谐音' },
@@ -10211,7 +10312,10 @@ async function handleRequest(req, res) {
           mnemonic: keepMnemonic ? prev.mnemonic : '',
           route: keepMnemonic ? prev.route : 'scene',
           hook: keepMnemonic ? prev.hook : '',
-          imagePath: keepMnemonic ? prev.imagePath : null,
+          imageUrl: keepMnemonic ? (prev.imageUrl || null) : null,
+          imagePrompt: keepMnemonic ? (prev.imagePrompt || '') : '',
+          imageStyle: keepMnemonic ? (prev.imageStyle || '') : '',
+          meshReady: keepMnemonic ? !!prev.meshReady : false,
           assignedAt: keepMnemonic ? prev.assignedAt : new Date().toISOString(),
           lastSeenAt: keepMnemonic ? prev.lastSeenAt : null,
         };
@@ -10260,6 +10364,77 @@ async function handleRequest(req, res) {
         for (const id of Object.keys(palace.occupied)) if (!keep.has(id)) delete palace.occupied[id];
         savePalace(palace);
         return sendJSON(res, 200, { ok: true, palace, stats: palaceStats(palace) });
+      }
+
+      /* v5.0.0：在当前位置立一个新编号（开放世界才可能「走到哪记到哪」）。
+       * 坐标由前端给（米），服务端夹在世界半径内并拒绝离已有编号太近的点；
+       * 只加一个槽位，不动其它位置与已放词。 */
+      if (p === '/api/palace/add-slot' && req.method === 'POST') {
+        const body = await readBody(req, 16384);
+        const palace = loadPalace();
+        if (palace.layout.slots.length >= PALACE_MAX_SLOTS) {
+          return sendJSON(res, 400, { ok: false, error: `最多 ${PALACE_MAX_SLOTS} 个位置` });
+        }
+        const x = Number(body.x);
+        const z = Number(body.z);
+        if (!Number.isFinite(x) || !Number.isFinite(z)) return sendJSON(res, 400, { ok: false, error: '缺少坐标' });
+        const clamp = (v) => Math.round(Math.max(-PALACE_WORLD_RADIUS + 2, Math.min(PALACE_WORLD_RADIUS - 2, v)) * 100) / 100;
+        const px = clamp(x), pz = clamp(z);
+        // 与已有编号至少隔 1.6m，否则两个编号叠在一起必然点不中
+        const tooClose = palace.layout.slots.some(s => Math.hypot(s.x - px, s.z - pz) < 1.6);
+        if (tooClose) return sendJSON(res, 400, { ok: false, error: '离已有编号太近了，往旁边走两步再立' });
+        const zone = String(body.zone || '').trim().slice(0, PALACE_MAX_ZONE) || palaceZoneNameAt(px, pz);
+        const label = String(body.label || '').trim().slice(0, PALACE_MAX_LABEL) || `我脚下的位置 ${palace.layout.slots.length + 1}`;
+        const id = `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+        palace.layout.slots.push({ id, zone, label, x: px, z: pz });
+        savePalace(palace);
+        return sendJSON(res, 200, { ok: true, slot: { id, zone, label, x: px, z: pz }, palace, stats: palaceStats(palace) });
+      }
+
+      /* v5.0.0：生图 → 3D 的第一段。渲染学习者自己那版联想（以及它改写的画面提示词），
+       * 落本地 /images/ 再挂到这个编号上。图片只「渲染他说的话」——不替他想联想，
+       * 这一步与 simon-says 的立场一致。 */
+      if (p === '/api/palace/image' && req.method === 'POST') {
+        const body = await readBody(req, 32768);
+        const slotId = String(body.slotId || '').trim();
+        const palace = loadPalace();
+        const occ = palace.occupied[slotId];
+        if (!occ) return sendJSON(res, 400, { ok: false, error: '这个位置还没有词' });
+        const style = PALACE_IMAGE_STYLES.includes(body.style) ? body.style : 'ink';
+        const mnemonic = String(body.mnemonic || occ.mnemonic || '').trim().slice(0, PALACE_MNEMONIC_MAX);
+        if (!mnemonic) {
+          return sendJSON(res, 400, { ok: false, error: '先写一句这里的联想，再让 AI 把它画出来' });
+        }
+        const prompt = `A mnemonic illustration for the English word "${occ.word}" (meaning: ${occ.gloss || 'n/a'}). `
+          + `Scene to render: ${mnemonic}. ${PALACE_IMAGE_STYLE_PROMPTS[style]}. No text, no watermark, one clear focal subject.`;
+        try {
+          const img = (config.llm.mock || config.imageGen?.mock)
+            ? mockImageFile(occ.word)
+            : await callImageAPI(prompt);
+          occ.imageUrl = img.url;
+          occ.imagePrompt = prompt.slice(0, 400);
+          occ.imageStyle = style;
+          occ.meshReady = false;      // 换了新图就要重新确认「立成 3D」
+          occ.mnemonic = mnemonic;    // 画的就是这一版，顺手落盘（学习者已在此处拍板）
+          savePalace(palace);
+          return sendJSON(res, 200, { ok: true, placed: occ, url: img.url, prompt });
+        } catch (e) {
+          const noImg = e.code === 'NO_IMG';
+          return sendJSON(res, 200, { ok: false, reason: noImg ? 'no_image' : 'image_error', error: e.message });
+        }
+      }
+
+      /* 图片 → 3D 的第二段：确认这张图立起来（子应用把它贴成带倒角的浮雕网格）。 */
+      if (p === '/api/palace/mesh' && req.method === 'POST') {
+        const body = await readBody(req, 16384);
+        const slotId = String(body.slotId || '').trim();
+        const palace = loadPalace();
+        const occ = palace.occupied[slotId];
+        if (!occ) return sendJSON(res, 400, { ok: false, error: '这个位置还没有词' });
+        if (!occ.imageUrl) return sendJSON(res, 400, { ok: false, error: '先让 AI 把联想画成图，再立成 3D' });
+        occ.meshReady = body.meshReady !== false;
+        savePalace(palace);
+        return sendJSON(res, 200, { ok: true, placed: occ, meshReady: occ.meshReady });
       }
 
       if (p === '/api/palace/settle' && req.method === 'POST') {

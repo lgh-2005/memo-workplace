@@ -1,6 +1,6 @@
 # AGENTS.md — memo bench 工作区（英语学习工作台）
 
-> **当前交付版本：v4.9.0 · 单词记忆宫殿 · 槽位固定词轮转（2026-11-28）**：借鉴 [memory-palaces/simon-says](https://github.com/memory-palaces/simon-says)（MIT）的骨架但**没有直接搬**——它是 Vite + TypeScript + three.js 的构建型工程、自带 9.2MB GLB 世界、要求先用 Blender 建模导出 `.glb`，且 Pointer Lock / File System Access 在线上 `http://IP`（非安全上下文，实测 `https://` 连不通）直接失效。本版改为**原生重建**：新增 `public/palace/` 独立 3D 子应用（原生 ES 模块 + 本地 vendored `three.module.min.js`，**程序化生成房间几何**、零素材秒开），主站只在「AI 学习」加一个子页、**进入时才挂 iframe，首屏字节零增长**。核心是「**槽位固定、词轮转**」：宫殿只记「这个位置现在放着哪个词」，由记忆引擎决定谁回来复习（8000+ 词对几十个槽位）。**复习结果直接折算进记忆引擎**：again（同时进错题本、10 分钟后再来）/ hard / good，复用 `applyQuizSrsSession`，落 `learning_attempts`（`kind=palace_practice`）。**联想按「AI 给料 + 人拍板」**：AI 只出 3 条候选（词源/谐音/画面），落盘永远是学习者确认或改写后的那一版。新增 `data/palace.json`（进备份恢复清单 + `isPalaceShape` 结构校验 + 损坏改名留档）；**安全头只对 `/palace/` 放开同源内嵌**，其余仍 `DENY` / `frame-ancestors none`。门禁：`release-check` 85 → **96 项**，新增 `scripts/palace-smoke.mjs` **34 断言**并入 `npm test`，`release-gate` 断言 4.9.0。无数据迁移、无新增运行时依赖、无配置项。
+> **上一交付版本：v4.9.0 · 单词记忆宫殿 · 槽位固定词轮转（2026-11-28）**：借鉴 [memory-palaces/simon-says](https://github.com/memory-palaces/simon-says)（MIT）的骨架但**没有直接搬**——它是 Vite + TypeScript + three.js 的构建型工程、自带 9.2MB GLB 世界、要求先用 Blender 建模导出 `.glb`，且 Pointer Lock / File System Access 在线上 `http://IP`（非安全上下文，实测 `https://` 连不通）直接失效。本版改为**原生重建**：新增 `public/palace/` 独立 3D 子应用（原生 ES 模块 + 本地 vendored `three.module.min.js`，**程序化生成房间几何**、零素材秒开），主站只在「AI 学习」加一个子页、**进入时才挂 iframe，首屏字节零增长**。核心是「**槽位固定、词轮转**」：宫殿只记「这个位置现在放着哪个词」，由记忆引擎决定谁回来复习（8000+ 词对几十个槽位）。**复习结果直接折算进记忆引擎**：again（同时进错题本、10 分钟后再来）/ hard / good，复用 `applyQuizSrsSession`，落 `learning_attempts`（`kind=palace_practice`）。**联想按「AI 给料 + 人拍板」**：AI 只出 3 条候选（词源/谐音/画面），落盘永远是学习者确认或改写后的那一版。新增 `data/palace.json`（进备份恢复清单 + `isPalaceShape` 结构校验 + 损坏改名留档）；**安全头只对 `/palace/` 放开同源内嵌**，其余仍 `DENY` / `frame-ancestors none`。门禁：`release-check` 85 → **96 项**，新增 `scripts/palace-smoke.mjs` **34 断言**并入 `npm test`，`release-gate` 断言 4.9.0。无数据迁移、无新增运行时依赖、无配置项。
 >
 >
 > **当前交付版本：v4.8.0 · 学习方法 · 结果进记忆引擎（2026-11-28）**：AI 学习此前是四套互不通账的入口——微课只做「老师教 → 你复述」，词文成章的自测只标记「已完成」，v4.1.0/v4.2.0 做的 `/api/tutor/drill` 后端还在、前端零调用，练完的结果全部留在页面内存里刷新即散。本版新增「学习方法」子页与**四种方法**：**费曼**（讲给外行听 → 被追问 → 简化重讲）、**苏格拉底**（先给判断 → 被连续反问 → 自己修正）、**对比辨析**（找差别 → 说清差别 → 给一条规则）、**空白回忆**（凭记忆写 → 对照找漏 → 只补缺口）。四者共用同一套回合引擎与服务端权威关卡机（答对才进关、答错留本关换个角度再考、末关才出结果；模型只决定「这一关问什么」，不决定「能不能过」）。**结果统一折算进记忆引擎**：独立答对 → `good`、提示后答对 → `hard`、仍需补教 → `again`（同时进错题本），练完的词明天按 SRS 节奏回到复习队列；结果另落 `learning_attempts`（`kind=method_practice`，报告里与测验分开统计）与新增的 `data/method_ledger.json`（按方法统计独立答对率 / 覆盖词数，**不记作答原文**），账本已进备份恢复清单并带结构校验。四套提示词都进 `DEFAULT_PROMPTS`（设置页可改）。门禁：`release-check` 75 → **85 项**（9 条新契约，逐条反向验证 **9/9 变红**），新增 `scripts/method-smoke.mjs` **34 断言**并入 `npm test`，`release-gate` 断言 4.8.0。无数据迁移（新文件按需创建）、无新增依赖、无配置项。
@@ -22,7 +22,7 @@
 > **本文件是「memo bench」这个新工作区的唯一工作手册。** 承接自 `D:\ai\opencode\momo`（opencode 工作区，含旧 AGENTS.md 与《版本号经历.md》），本工作区从 v3.7.0 / `4c2436f` 起独立开发。
 >
 > **工作区根 = 仓库根**：`D:\ai\opencode\momo\english-workbench`（v3.7.x 时代的 `D:\ai\dsh\cli\memo bench` 已分叉为历史副本；发布一律以 Gitee `master` 为准）。
-> 当前版本口径：**v4.9.0**（2026-11-28）。Gitee `master` 为发布源，GitHub `origin` 为镜像/CI，ECS 用 `scripts/deploy.sh` / `rollback.sh` 发布与回滚。
+> 当前版本口径：**v5.0.0**（2026-11-29）。Gitee `master` 为发布源，GitHub `origin` 为镜像/CI，ECS 用 `scripts/deploy.sh` / `rollback.sh` 发布与回滚。
 
 ---
 
