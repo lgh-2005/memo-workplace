@@ -778,6 +778,23 @@ function appendErrorLog(entry) {
 /* v2.8.0：日志版块——开发日志（内置，随版本更新）+ 使用日志（人工维护，data/logs.json） */
 const DEV_LOG = [
   {
+    version: '5.1.0', date: '2026-11-29', title: '记忆宫殿 · 物件就是单词',
+    items: [
+      '上一版把房间换成了开放世界，但世界里装的还是编号 + 空槽位——用户指出方向错了：要的是「一个开放世界，里面装着我会学到的单词（考研英语一 + 六级），物体都对应能有联想的词」。',
+      '本版去掉编号：每件物件本身就是一个考纲词。词从 ECDICT 考纲标签取（考研 4801 + 六级 5407，并集去重 6045 个），全部铺进世界，一个不丢。',
+      '新增实体规格书引擎（scripts/palace-spec.cjs，纯离线确定性）：判词性 → 取该行第一个义项 → 算具体度 → 按词性与具体度分流成六类渲染规格。名词做实体（cattle 是牛、axe 是斧、shoulder 是肩），动词做动作定格（pour 是茶壶倾倒、break 是碎了一地的杯子），形容词做材质对比（wet 是滴水的石头），介词做空间关系（under 是鹦鹉在钟下方），连词做发光连接器，抽象词立成隐喻塔等你自己挂联想。',
+      '五级渲染预算 L0–L4 跟着记忆强度走：新词 L2、抽象词 L1、忘 3 次升 L4、掌握度≥3 降回 L1、有联想图抬到 L3。',
+      '世界按物类聚成街区（兽径 / 林圃 / 集市 / 旧镇 / 作坊 / 渡口 / 街市 / 医馆 / 山野 / 城镇 / 碑林 / 隐喻塔 / 关系庭院 / 逻辑桥 / 色石滩），词多会自动绕圈长出新街区，实测铺成 43 个街区。坐标是确定性哈希，同一批词每次位置一致。',
+      '性能：state 接口只返区目录，物件按街区流式拉取（一次全量约 1.9MB，不能全塞给浏览器）；客户端视距 62m 外不建网格；词牌只给最近的 10 件挂，否则一屏几十个牌子会糊成一堵字墙。',
+      '新增「带我去这个词」：顶部搜索框输入任意考纲词，直接落到它面前并打开面板。',
+      '修掉一个真缺陷：主循环用 Math.min(dt, 0.05) 硬压帧间隔，掉帧时走速被削到四分之一（实测按 W 走 4 秒只前进 6.7m，应为 18m），改为 0.25 上限。',
+      '另外三处看截图发现并重做：词牌 canvas 缩放 1.5 倍压过物件本身 → 缩到 0.42 且只在近处显示；两千多个动词第一版全是一尊人形 → 改成动作碑（斜插石碑 + 三道刻痕 + 动势弧线 + 痕迹）并按词哈希变姿态；物件挤成一坨 → 每件占地从 6.2 提到 14 平方米、街区加半透明地面底座做分界。',
+      '门禁 78 断言：规格书引擎单测（cattle→animal、axe→tool、shoulder→body、pour→animation、wet→material、under→relation、freedom→billboard）+ 考纲词世界（6045 词全部落地、按街区拉取、联想以词为键）+ 生图到浮雕 + 真浏览器（寻词落点、走得开、地形起伏、点物件、鸟瞰）。反向验证 9 项逐一变红——其中「流式加载」「视距剔除」第一版只查常量和函数名，反向验证仍是绿的，改成查「距离真的决定 visible」「街区真的按距离决定拉不拉」之后才变红（又一次「断言要测行为」的教训）。',
+      '存档 schema 2 → 3（槽位键 → 词键），旧存档自动迁移，联想不丢。无新增运行时依赖、无配置项。',
+    ],
+  },
+
+  {
     version: '5.0.0', date: '2026-11-29', title: '记忆宫殿·开放世界 · 生图到 3D',
     items: [
       '上一版还是「一间一间房间排开、走进去看编号」，用户明确不认可：要的是能随意探索的开放世界。本版把整个几何层重写——不再有房间、走廊、门洞，改成一座连续的谷地（半径 56 米）：起伏地形、六个散落的地标区域（晨雾渡口 / 旧镇市集 / 石阶山道 / 湖畔书亭 / 松林小径 / 山脊石堆）、树与石的散布、雾与天空渐变。想往哪走就往哪走。',
@@ -7261,14 +7278,574 @@ function settleMethodRound(round) {
 /*    但背单词要同时钩住词形/发音/词义，纯人肉产出效率过低——改为        */
 /*    「AI 给料 + 人拍板」，拍板这一步保留。                              */
 /* ------------------------------------------------------------------ */
-const PALACE_SCHEMA = 2;            // v5.0.0：开放世界，槽位带自由坐标（x / z / zone）
-const PALACE_SCHEMA_V1 = 1;         // v4.9.x：只有「房间 + 标签」，读取时自动迁到开放世界
-const PALACE_MAX_SLOTS = 60;
+/* ================================================================== */
+/* v5.1.0：记忆宫殿 · 物件就是单词的世界                              */
+/*                                                                    */
+/* 设计来源：记忆宫殿「世界观设计」——                                  */
+/*  · 具体度决定实体化路径：高→直接实体，中→隐喻转译，低→场景/关系/符号 */
+/*  · 按词性分流：名词=实体物件，动词=动作瞬间，形容词=材质/对比，      */
+/*    介词=空间关系，连词=连接器，副词=动画参数                       */
+/*  · AI 不直接生成 3D，而是输出「实体规格书」JSON，引擎按规格渲染      */
+/*  · 五级渲染预算 L0–L4，跟着记忆强度升降                             */
+/*                                                                    */
+/* 本版把「编号 + 空槽位」整个模型换掉：世界里每个物件**就是**一个词，  */
+/* 词来自 ECDICT 考纲标签（ky 考研 / cet6 六级），按物类聚成街区。      */
+/* 离线确定性判定（scripts/palace-spec.cjs）保证不给 AI 也有世界可看。  */
+/* ================================================================== */
+/* ===== PALACE_ENGINE_INLINE_START ===== */
+/* 本段由 scripts/palace-spec.cjs 与 scripts/palace-world.cjs 内联而来。
+ * 不要在这里单独改逻辑：改那边两份文件，再跑 scripts/inline-palace-engine.cjs 重新生成。
+ * release-check 会断言本段与两份文件逐字一致。 */
+/**
+ * v5.1.0 记忆宫殿 · 实体规格书引擎（离线确定性）
+ *
+ * 设计来源：记忆宫殿「世界观设计」——
+ *   ① 具体度决定实体化路径：高→直接实体，中→隐喻转译，低→场景/关系/符号
+ *   ② 按词性分流：名词=实体物件，动词=动作瞬间，形容词=材质/对比，
+ *      介词=空间关系，连词/功能词=连接器，副词=动画参数
+ *   ③ AI 不直接生成 3D，而是输出「实体规格书」JSON，引擎按规格渲染（可控/可缓存/可降级）
+ *   ④ 五级渲染预算 L0–L4，跟着记忆强度升降
+ *
+ * 本文件是**纯函数、零依赖**的判定层：不配 AI、断网，也给得出可渲染的规格书。
+ */
+/* ============================ 一、词性与首义项 ============================ */
+
+const POS_NOUN = 'noun', POS_VERB = 'verb', POS_ADJ = 'adj', POS_ADV = 'adv',
+  POS_PREP = 'prep', POS_CONJ = 'conj', POS_PRON = 'pron', POS_NUM = 'num';
+
+const POS_ABBR = {
+  n: POS_NOUN, u: POS_NOUN, c: POS_NOUN,
+  v: POS_VERB, vt: POS_VERB, vi: POS_VERB,
+  a: POS_ADJ, adj: POS_ADJ,
+  ad: POS_ADV, adv: POS_ADV,
+  prep: POS_PREP, conj: POS_CONJ, pron: POS_PRON, num: POS_NUM,
+};
+
+const SENSE_SPLIT = /[,，;；]/;
+
+/**
+ * ECDICT 一个词条有若干行，每行 `词性. 释义1, 释义2`。
+ * 拆成 [{pos, posRaw, primary, body}]，primary = 该行第一个义项（最关键：后面常是引申义，
+ * 拿整行去匹配关键词会把词判错，例如 shoulder 的「衣肩」会命中「衣」变成器物）。
+ */
+function parseSenses(translation) {
+  const lines = String(translation || '').split('\n').map(s => s.trim()).filter(Boolean)
+    .filter(l => !/^\[[^\]]{1,6}\]/.test(l));
+  const out = [];
+  for (const line of lines) {
+    const m = line.match(/^([a-z]{1,5})\.\s*(.+)$/i);
+    const posRaw = m ? m[1].toLowerCase() : '';
+    const body = String(m ? m[2] : line).replace(/\s+/g, ' ').trim();
+    if (!body) continue;
+    out.push({
+      pos: POS_ABBR[posRaw] || '',
+      posRaw,
+      primary: String(body.split(SENSE_SPLIT)[0] || '').trim(),
+      body,
+    });
+  }
+  return out;
+}
+
+/** 兼容旧调用：返回首义项视角的 {pos, posRaw, body, primary} */
+function parseGloss(translation) {
+  const senses = parseSenses(translation);
+  const first = senses[0] || { pos: '', posRaw: '', primary: '', body: '' };
+  return { pos: first.pos, posRaw: first.posRaw, body: first.body, primary: first.primary, senses };
+}
+
+/* ============================ 二、具体度 ============================ */
+
+/** 可被五感直接感知的中文名物（在「首义项」上匹配才算数） */
+const CONCRETE_ANCHORS = [
+  '鸟', '鱼', '犬', '狗', '猫', '马', '牛', '羊', '猪', '兽', '虫', '蛇', '鹿', '兔', '鸡', '鸭', '鹅',
+  '鹰', '狮', '虎', '熊', '象', '鲸', '鼠', '蜂', '蚂蚁', '蝴蝶', '狼', '狐', '猴', '蛙', '龟', '蟹', '虾',
+  '树', '花', '草', '叶', '根', '种子', '果实', '藤', '灌木', '蘑菇', '枝', '芽', '松', '柳', '玫瑰', '烟草',
+  '面包', '肉', '水果', '蔬菜', '饭', '酒', '茶', '咖啡', '糖', '盐', '奶', '蛋', '饼', '汤', '面粉', '蜂蜜',
+  '房屋', '建筑', '楼', '塔', '桥', '门', '墙', '庙', '教堂', '城堡', '厅', '室', '厂', '仓库', '棚',
+  '宫殿', '庭院', '码头', '车站', '屋顶', '楼梯', '走廊', '阳台', '地下室',
+  '刀', '锤', '斧', '箱', '盒', '桶', '绳', '篮', '灯', '钟', '钥匙', '锁', '镜', '伞', '帽', '鞋',
+  '衣服', '瓶', '杯', '碗', '盘', '书', '笔', '纸', '地图', '旗', '鼓', '铃', '轮', '剑', '盾', '梯',
+  '床', '椅', '桌', '针', '剪刀', '钉子', '锯', '犁', '网', '袋', '扇', '蜡烛', '钢琴', '吉他', '相机', '电话',
+  '车', '船', '舟', '飞机', '铁路', '马车', '卡车', '自行车', '火车', '汽车', '轮船',
+  '人', '者', '员', '师', '学生', '儿童', '父亲', '母亲', '兄弟', '姐妹', '朋友', '敌人', '国王', '女王',
+  '士兵', '医生', '律师', '学者', '作家', '诗人', '农夫', '商人', '仆人', '客人', '英雄', '王子', '公主',
+  '头', '手', '足', '脚', '眼', '耳', '鼻', '口', '嘴', '心', '血', '骨', '臂', '腿', '背', '胸', '皮肤',
+  '头发', '牙', '舌', '喉', '肩', '膝', '脸', '胃', '肺', '脑', '神经',
+  '山', '河', '海', '湖', '天', '云', '雨', '雪', '风', '火', '光', '石', '土', '沙', '星', '月', '日',
+  '水', '空气', '谷', '岸', '岛', '森林', '沙漠', '草地', '太阳', '月亮', '泉', '瀑布', '雾', '冰', '浪',
+  '地方', '地点', '场所', '地区', '国家', '城市', '村', '镇', '街', '市场', '学校', '医院', '图书馆',
+  '公园', '花园', '田', '农场', '港口', '法庭', '监狱', '银行', '商店', '机场', '广场', '剧院', '博物馆',
+];
+
+const ABSTRACT_ANCHORS = [
+  '抽象', '概念', '性质', '状态', '过程', '关系', '程度', '方式', '方法', '原则', '理论', '学说',
+  '主义', '思想', '观念', '意识', '精神', '心理', '逻辑', '意义', '含义', '价值', '能力', '权力',
+  '权利', '自由', '义务', '责任', '命运', '机会', '可能性', '必要性', '重要性', '影响', '作用',
+  '效果', '结果', '原因', '理由', '目的', '目标', '计划', '策略', '制度', '体系', '规则', '标准',
+  '态度', '情感', '情绪', '感觉', '印象', '判断', '意见', '建议', '决定', '结论', '证据', '证明',
+];
+
+/**
+ * 锚点匹配：把释义按顿号/逗号切成词元，再拿锚点去比。
+ * 单字锚点（口 / 手 / 人 / 门）**只认词元全等**——否则「进口货」会命中「口」变成身体，
+ * 「人口」会命中「人」变成人物。「口」「嘴」这类本来就是独立词元，全等匹配足够。
+ */
+function matchAnchor(text, anchors) {
+  const tokens = String(text || '').split(SENSE_SPLIT).map(t => t.trim()).filter(Boolean);
+  if (!tokens.length) return '';
+  const sorted = [...anchors].sort((a, b) => b.length - a.length);
+  for (const a of sorted) {
+    for (const t of tokens) {
+      if (t === a) return a;
+      if (a.length >= 2 && t.startsWith(a)) return a;
+      if (a.length >= 2 && t.includes(a)) return a;
+    }
+  }
+  return '';
+}
+
+/** 首义项是否「看得见摸得着」 */
+function concretenessOf(primary, pos) {
+  const s = String(primary || '');
+  if (!s) return 0.15;
+  let hit = 0;
+  for (const a of CONCRETE_ANCHORS) if (matchAnchor(s, [a])) hit++;
+  let abs = 0;
+  for (const a of ABSTRACT_ANCHORS) if (matchAnchor(s, [a])) abs++;
+  let score = Math.min(1, hit * 0.55);
+  score -= Math.min(0.7, abs * 0.4);
+  if (pos === POS_PREP || pos === POS_CONJ || pos === POS_PRON || pos === POS_NUM) score = Math.min(score, 0.1);
+  if (pos === POS_VERB) score = Math.min(0.6, score * 0.8);
+  if (pos === POS_ADJ) score = Math.min(0.5, score * 0.65);
+  if (pos === POS_ADV) score = Math.min(0.35, score * 0.4);
+  return Math.max(0, Math.min(1, Number(score.toFixed(2))));
+}
+
+/* ============================ 三、名词形态 ============================ */
+
+const NOUN_SHAPE_RULES = [
+  ['animal', ['鸟', '鱼', '犬', '狗', '猫', '马', '牛', '羊', '猪', '兽', '虫', '蛇', '鹿', '兔', '鸡', '鸭', '鹅', '鹰', '狮', '虎', '熊', '象', '鲸', '鼠', '蜂', '蚂蚁', '蝴蝶', '狼', '狐', '猴', '蛙', '龟', '蟹', '虾', '动物', '家畜', '牲畜', '禽', '鸽', '鸦', '雀', '燕', '骆驼', '驴', '豹', '鲨', '海豚', '昆虫']],
+  ['plant', ['树', '花', '草', '叶', '植物', '种子', '果实', '藤', '灌木', '庄稼', '农作物', '玫瑰', '橡', '松', '柳', '杨', '苔', '蕨', '蘑菇', '枝', '芽', '烟草', '棉', '稻', '麦', '蔬菜']],
+  ['food', ['食物', '面包', '肉', '水果', '饭', '餐', '酒', '茶', '咖啡', '糖', '盐', '奶', '蛋', '饼', '汤', '面粉', '黄油', '蜂蜜', '巧克力', '糖果', '糕', '粥', '饮料', '菜']],
+  ['building', ['房屋', '建筑', '楼', '塔', '桥', '门', '墙', '庙', '寺', '教堂', '城堡', '厅', '室', '厂', '仓库', '棚', '宫殿', '庭院', '码头', '车站', '屋顶', '地板', '楼梯', '走廊', '阳台', '地下室', '钟楼', '灯塔']],
+  ['tool', ['工具', '器具', '器械', '刀', '锤', '斧', '箱', '盒', '桶', '绳', '篮', '灯', '钟', '钥匙', '锁', '镜', '伞', '帽', '鞋', '衣服', '瓶', '杯', '碗', '盘', '书', '笔', '纸', '地图', '旗', '鼓', '铃', '轮', '剑', '盾', '梯', '床', '椅', '桌', '针', '剪刀', '钉子', '锯', '犁', '网', '袋', '扇', '蜡烛', '钢琴', '吉他', '相机', '电话', '电脑', '机器', '引擎']],
+  ['vehicle', ['车', '船', '舟', '飞机', '铁路', '舰', '筏', '马车', '卡车', '自行车', '火车', '汽车', '轮船', '潜艇', '直升机']],
+  ['person', ['人', '者', '员', '师', '学生', '儿童', '父亲', '母亲', '兄弟', '姐妹', '朋友', '敌人', '国王', '女王', '士兵', '医生', '律师', '学者', '作家', '诗人', '农夫', '商人', '仆人', '客人', '英雄', '小偷', '王子', '公主', '主人', '邻居', '顾客', '乘客', '司机', '水手', '猎人', '木匠', '铁匠', '厨师', '护士', '教师', '教授', '法官', '警察', '囚犯', '乞丐', '寡妇', '孤儿', '婴儿', '青年', '老人']],
+  ['body', ['头', '手', '足', '脚', '眼', '耳', '鼻', '口', '嘴', '心', '血', '骨', '臂', '腿', '背', '胸', '皮肤', '头发', '牙', '舌', '喉', '肩', '膝', '腹', '胃', '肺', '肝', '肾', '脑', '神经', '指甲']],
+  ['nature', ['山', '河', '海', '湖', '天', '云', '雨', '雪', '风', '火', '光', '石', '土', '沙', '星', '月', '日', '水', '空气', '谷', '岸', '岛', '森林', '沙漠', '草地', '太阳', '月亮', '泉', '瀑布', '雾', '冰', '浪', '火山', '悬崖', '洞穴', '彩虹']],
+  ['place', ['地方', '地点', '场所', '地区', '国家', '城市', '村', '镇', '街', '市场', '学校', '医院', '图书馆', '公园', '花园', '田', '农场', '矿井', '港口', '法庭', '监狱', '银行', '商店', '工厂', '机场', '广场', '剧院', '博物馆', '校园', '实验室', '办公室', '餐厅', '旅馆']],
+];
+
+function nounShapeOf(primary, body) {
+  for (const src of [primary, body]) {
+    const s = String(src || '');
+    for (const [shape, keys] of NOUN_SHAPE_RULES) {
+      const hit = matchAnchor(s, keys);
+      if (hit) return shape;
+    }
+  }
+  return 'stele';
+}
+
+/* ============================ 四、词性优先判定 ============================ */
+
+/**
+ * 选出「主词性」。
+ *
+ * 不能简单按行序：ECDICT 里 axe 的动词义「削减」排在名词义「斧」前面，
+ * 直接取第一行会把一件实物判成动词。也不能让名词无条件优先：pour 的 n. 义「流出」
+ * 会让动词消失、整片动作坪空掉。
+ *
+ * 折中规则（实测在 6045 个考纲词上分布最合理）：
+ *   ① 介词 / 连词 / 代词 / 数词 —— 纯功能词，直接上位
+ *   ② 有**具体**名词义（concreteness ≥ 0.4）→ 名词（axe 走这条，判成斧）
+ *   ③ 否则有动词义 → 动词（pour / abandon / hesitate 走这条）
+ *   ④ 形容词 → 形容词；⑤ 副词；⑥ 最后回落到第一行
+ */
+function pickSense(senses) {
+  if (!senses.length) return { pos: '', posRaw: '', primary: '', body: '', senses };
+  const prep = senses.find(s => s.pos === POS_PREP);
+  if (prep) return prep;
+  const conj = senses.find(s => [POS_CONJ, POS_PRON, POS_NUM].includes(s.pos));
+  if (conj) return conj;
+  // 具体名词：取「最具体」的那条名词义，而不是行序第一条
+  const nouns = senses.filter(s => s.pos === POS_NOUN)
+    .map(s => ({ ...s, c: concretenessOf(s.primary, POS_NOUN) }))
+    .filter(s => s.c >= 0.4)
+    .sort((a, b) => b.c - a.c);
+  if (nouns.length) return nouns[0];
+  const verb = senses.find(s => s.pos === POS_VERB);
+  if (verb) return verb;
+  const adj = senses.find(s => s.pos === POS_ADJ);
+  if (adj) return adj;
+  const adv = senses.find(s => s.pos === POS_ADV);
+  if (adv) return adv;
+  return senses[0];
+}
+
+/* ============================ 五、动词/形容词/介词/连词 ============================ */
+
+const VERB_SCENES = {
+  pour: { scene: '茶壶倾斜，一线水正落进杯子', shape: 'pour' },
+  break: { scene: '碎了一地的杯子', shape: 'break' },
+  melt: { scene: '半融化的雪人', shape: 'melt' },
+  climb: { scene: '小人攀在梯子中段', shape: 'climb' },
+  throw: { scene: '一只手刚把球掷出，球悬在半空', shape: 'throw' },
+  fall: { scene: '落叶正从半空坠下', shape: 'fall' },
+  run: { scene: '一个刚起步奔跑的小人，身后带风线', shape: 'run' },
+  sit: { scene: '一个人坐在石凳上', shape: 'sit' },
+  carry: { scene: '一个人正扛着箱子', shape: 'carry' },
+  dig: { scene: '一把铲子插进土里，土块飞起', shape: 'dig' },
+  swim: { scene: '一个人在水面上划臂', shape: 'swim' },
+  fly: { scene: '一只鸟刚离地，翅膀半张', shape: 'fly' },
+  build: { scene: '半成的砖墙与脚手架', shape: 'build' },
+  cut: { scene: '一把刀正切开木头，木屑飞出', shape: 'cut' },
+  burn: { scene: '木头在火里烧着，冒起细烟', shape: 'burn' },
+};
+
+const ADJ_STATES = {
+  wet: { state: '滴水的石头', shape: 'wet' },
+  dry: { state: '干裂的石头', shape: 'dry' },
+  bright: { state: '一盏很亮的灯', shape: 'bright' },
+  dim: { state: '一盏昏黄的灯', shape: 'dim' },
+  enormous: { state: '巨型苹果（对比装置）', shape: 'huge' },
+  tiny: { state: '一粒米大小的苹果', shape: 'tiny' },
+  heavy: { state: '压弯了的木架', shape: 'heavy' },
+  light: { state: '被风托起的羽毛', shape: 'light' },
+  cold: { state: '结霜的铁块', shape: 'cold' },
+  hot: { state: '冒热气的石头', shape: 'hot' },
+  old: { state: '斑驳开裂的木门', shape: 'old' },
+  new: { state: '刚刨好的木门', shape: 'new' },
+};
+
+const PREP_RELATIONS = {
+  on: { relation: '鹦鹉站在钟的上方', layout: 'on' },
+  under: { relation: '鹦鹉在钟的下方', layout: 'under' },
+  beside: { relation: '鹦鹉在钟的旁边', layout: 'beside' },
+  between: { relation: '鹦鹉夹在两个钟之间', layout: 'between' },
+  behind: { relation: '鹦鹉躲在钟的后面', layout: 'behind' },
+  above: { relation: '鹦鹉悬在钟的上空', layout: 'above' },
+  below: { relation: '鹦鹉在钟的底下', layout: 'below' },
+  across: { relation: '一条横跨小河的木板', layout: 'across' },
+  through: { relation: '一条穿过山体的隧道', layout: 'through' },
+  around: { relation: '绕着树桩的一圈脚印', layout: 'around' },
+  along: { relation: '沿河岸排开的一列石子', layout: 'along' },
+  near: { relation: '紧挨着钟的一只鹦鹉', layout: 'beside' },
+};
+
+const FAMILY_PREFIXES = [
+  ['port', '港口家族'], ['spect', '观看家族'], ['tract', '拉扯家族'], ['form', '形状家族'],
+  ['struct', '建造家族'], ['dict', '言说家族'], ['duc', '引导家族'], ['ject', '投掷家族'],
+  ['mit', '送出发族'], ['pos', '放置家族'], ['grad', '行走家族'], ['cred', '相信家族'],
+  ['scrib', '书写家族'], ['vis', '看见家族'], ['man', '手作家族'], ['bio', '生命家族'],
+  ['geo', '大地家族'], ['tele', '远方家族'], ['auto', '自身家族'], ['micro', '微小家族'],
+];
+
+function familyOf(word) {
+  const w = String(word || '').toLowerCase();
+  for (const [pre, name] of FAMILY_PREFIXES) if (w.length > pre.length + 3 && w.startsWith(pre)) return name;
+  return '';
+}
+
+/* ============================ 六、五级渲染预算 ============================ */
+
+function tierOf({ concreteness, pos, lapses = 0, mastery = 0, hasImage = false, type }) {
+  let base = 2;
+  if (type === 'billboard' || type === 'plaque') base = 1;
+  if (lapses >= 3) base = 4;
+  else if (lapses >= 1) base = Math.min(4, base + 1);
+  if (mastery >= 3 && lapses === 0) base = Math.max(0, base - 1);
+  if (hasImage && base < 3) base = 3;
+  return 'L' + Math.max(0, Math.min(4, base));
+}
+
+/* ============================ 七、规格书 ============================ */
+
+const CLUSTER_OF = {
+  animal: '兽径', plant: '林圃', food: '集市', building: '旧镇', tool: '作坊',
+  vehicle: '渡口', person: '街市', body: '医馆', nature: '山野', place: '城镇',
+  stele: '碑林', action: '动作坪', material: '色石滩', relation: '关系庭院',
+  connector: '逻辑桥', abstract: '隐喻塔', plaque: '碑林',
+};
+
+function buildSpec(input) {
+  const word = String(input.word || '').trim();
+  const translation = String(input.translation || '');
+  const senses = parseSenses(translation);
+  const picked = pickSense(senses);
+  const pos = picked.pos || '';
+  const primary = picked.primary || '';
+  const body = picked.body || '';
+  const concreteness = concretenessOf(primary, pos);
+
+  let type = 'plaque';
+  let shape = 'stele';
+  let caption = primary.slice(0, 60);
+  let extra = {};
+
+  if (pos === POS_PREP) {
+    type = 'relation';
+    const rel = PREP_RELATIONS[word.toLowerCase()];
+    shape = rel ? rel.layout : 'beside';
+    caption = rel ? rel.relation : `${primary}（空间关系）`;
+    extra = { relation: caption };
+  } else if (pos === POS_CONJ || pos === POS_PRON || pos === POS_NUM) {
+    type = 'connector';
+    shape = 'link';
+    caption = `${primary}（连接 / 指代）`;
+  } else if (pos === POS_VERB) {
+    type = 'animation';
+    const vs = VERB_SCENES[word.toLowerCase()];
+    shape = vs ? vs.shape : 'action_generic';
+    caption = vs ? vs.scene : `正在「${primary}」的定格`;
+    extra = { motion: 'frozen' };
+  } else if (pos === POS_ADJ) {
+    type = 'material';
+    const st = ADJ_STATES[word.toLowerCase()];
+    shape = st ? st.shape : 'material_generic';
+    caption = st ? st.state : `${primary}（性状）`;
+  } else if (pos === POS_ADV) {
+    type = 'material';
+    shape = 'speed';
+    caption = `${primary}（程度 / 方式）`;
+  } else if (pos === POS_NOUN || !pos) {
+    if (concreteness >= 0.4) {
+      type = 'entity';
+      shape = nounShapeOf(primary, body);
+      caption = primary.slice(0, 60);
+    } else {
+      type = 'billboard';
+      shape = 'abstract';
+      caption = `${primary}（抽象概念 · 待联想）`;
+    }
+  }
+
+  const family = familyOf(word);
+  const cluster = family || CLUSTER_OF[shape] || CLUSTER_OF[type] || '碑林';
+  const tier = tierOf({ concreteness, pos, lapses: input.lapses, mastery: input.mastery, hasImage: input.hasImage, type });
+  if (tier === 'L0') { type = 'plaque'; shape = 'stele'; }
+
+  return {
+    word,
+    pos: pos || 'unknown',
+    posRaw: picked.posRaw || '',
+    concreteness,
+    tier,
+    family,
+    cluster,
+    spec: { type, shape, caption, ...extra },
+    gloss: body.slice(0, 80),
+    primary: primary.slice(0, 40),
+    phonetic: String(input.phonetic || ''),
+    tags: String(input.tag || '').split(/\s+/).filter(t => ['ky', 'cet6', 'cet4', 'gk'].includes(t)),
+  };
+}
+
+/**
+ * v5.1.0 记忆宫殿 · 世界生成器（离线确定性）
+ *
+ * 输入考纲词（ECDICT tag 含 ky / cet6）+ 实体规格书，输出一份**世界布局**：
+ *   - 每个词是一个**实体物件**，不是编号
+ *   - 同 cluster 聚成一片「街区」，走进去是一片同类（兽径 / 林圃 / 集市 / 作坊…）
+ *   - 词多得装不下时，自动在周边长出新街区（词数决定世界多大），不会把词丢掉
+ *   - 坐标用确定性哈希散布，同一批词每次生成的位置一致（可复现、可缓存）
+ */
+/** 32 位确定性哈希 */
+function hash32(str) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+/** [0,1) 确定性随机 */
+function rnd(str, salt = '') {
+  return (hash32(str + '|' + salt) % 100000) / 100000;
+}
+
+/** 每个物件占的地面面积（m²）：太小会点不中、看着像一堵墙，太大会让世界无边无际。
+ *  14 m² ≈ 3.7m×3.7m 见方，走进去能看清每个物件，也不至于走半天遇不到一个词。 */
+const AREA_PER_ITEM = 14;
+
+/** 一个街区的默认半径 */
+const ZONE_R = 30;
+
+/** 一个街区能放多少件 */
+function capacityOf(r) {
+  return Math.max(12, Math.round((Math.PI * r * r) / AREA_PER_ITEM));
+}
+
+/**
+ * 词类 → 街区风格。cx/cz 是这类街区的主中心；词多了会绕着它长。
+ * kind 决定子应用里地标与地面材质的样子。
+ */
+const CLUSTER_DISTRICTS = [
+  { cluster: '兽径',   kind: 'beast',   cx: -78, cz: 52,  base: 0.4,  hint: '走兽飞禽' },
+  { cluster: '林圃',   kind: 'grove',   cx: -18, cz: 78,  base: 1.1,  hint: '草木' },
+  { cluster: '集市',   kind: 'market',  cx: 46,  cz: 74,  base: -0.4, hint: '食物' },
+  { cluster: '旧镇',   kind: 'town',    cx: 96,  cz: 22,  base: 0.7,  hint: '屋宇' },
+  { cluster: '作坊',   kind: 'workshop',cx: 82,  cz: -44, base: 0.2,  hint: '器物' },
+  { cluster: '渡口',   kind: 'dock',    cx: 22,  cz: -80, base: -1.1, hint: '舟车' },
+  { cluster: '街市',   kind: 'street',  cx: -44, cz: -70, base: 0.9,  hint: '人物' },
+  { cluster: '医馆',   kind: 'clinic',  cx: -92, cz: -16, base: 1.6,  hint: '身体' },
+  { cluster: '山野',   kind: 'wild',    cx: 4,   cz: 6,   base: 2.2,  hint: '山川' },
+  { cluster: '城镇',   kind: 'city',    cx: 50,  cz: -6,  base: 0.5,  hint: '场所' },
+  { cluster: '碑林',   kind: 'stele',   cx: -30, cz: 20,  base: 0.8,  hint: '概念与动作' },
+  { cluster: '隐喻塔', kind: 'tower',   cx: 8,   cz: -30, base: 1.4,  hint: '抽象概念的隐喻' },
+  { cluster: '关系庭院', kind: 'court', cx: -70, cz: 82,  base: 1.0,  hint: '空间关系' },
+  { cluster: '逻辑桥', kind: 'bridge',  cx: 34,  cz: 36,  base: 0.6,  hint: '连接词' },
+  { cluster: '色石滩', kind: 'beach',   cx: -96, cz: -56, base: -0.6, hint: '形容词' },
+  { cluster: '动作坪', kind: 'action',  cx: 72,  cz: 96,  base: 0.3,  hint: '动词' },
+];
+
+const DISTRICT_BY_CLUSTER = new Map(CLUSTER_DISTRICTS.map(d => [d.cluster, d]));
+
+/**
+ * 把一个 cluster 的词分到若干街区：第一个用主中心，之后绕着主中心一圈圈长出来。
+ * 这样词多的时候世界会长大，而不是把词丢掉。
+ */
+function layoutDistrict(district, count, r) {
+  const cap = capacityOf(r);
+  const need = Math.max(1, Math.ceil(count / cap));
+  const out = [];
+  // 第一个街区就在主中心
+  out.push({ name: district.cluster, kind: district.kind, cx: district.cx, cz: district.cz, base: district.base, r, hint: district.hint, cap });
+  const ringStep = r * 2.35;
+  let placed = 1;
+  let ring = 1;
+  while (placed < need) {
+    // 每一环的街区数 = 6 * ring（六边形式排布），保证互不重叠
+    const perRing = 6 * ring;
+    for (let i = 0; i < perRing && placed < need; i++) {
+      const ang = (i / perRing) * Math.PI * 2 + ring * 0.35;
+      const cx = Math.round((district.cx + Math.cos(ang) * ringStep * ring) * 10) / 10;
+      const cz = Math.round((district.cz + Math.sin(ang) * ringStep * ring) * 10) / 10;
+      out.push({
+        name: `${district.cluster}·${ring}-${i + 1}`,
+        kind: district.kind, cx, cz,
+        base: district.base + (rnd(district.cluster + placed, 'b') - 0.5) * 0.7,
+        r, hint: district.hint, cap,
+      });
+      placed++;
+    }
+    ring++;
+    if (ring > 40) break;   // 安全阀，正常词量远达不到
+  }
+  return out;
+}
+
+/**
+ * 生成世界布局。
+ * @param {Array} specs buildSpec() 的产物
+ * @param {{zoneRadius?:number, seedSalt?:string, maxItems?:number}} opts
+ */
+function buildWorld(specs, opts = {}) {
+  const r = opts.zoneRadius || ZONE_R;
+  const salt = opts.seedSalt || 'v510';
+  const maxItems = opts.maxItems || 20000;
+
+  // 按 cluster 归拢；tier 靠前的先落地（L2/L3/L4 优先，L1 兜底）
+  const byCluster = new Map();
+  for (const s of specs) {
+    const cluster = DISTRICT_BY_CLUSTER.has(s.cluster) ? s.cluster : '碑林';
+    if (!byCluster.has(cluster)) byCluster.set(cluster, []);
+    byCluster.get(cluster).push(s);
+  }
+  for (const arr of byCluster.values()) {
+    arr.sort((a, b) => (a.tier < b.tier ? -1 : a.tier > b.tier ? 1 : a.word < b.word ? -1 : 1));
+  }
+
+  const zones = [];
+  const items = [];
+
+  for (const district of CLUSTER_DISTRICTS) {
+    const arr = byCluster.get(district.cluster) || [];
+    if (!arr.length) continue;
+    const zonesOfDistrict = layoutDistrict(district, arr.length, r);
+    let cursor = 0;
+    for (const zone of zonesOfDistrict) {
+      if (cursor >= arr.length || items.length >= maxItems) break;
+      const take = arr.slice(cursor, Math.min(cursor + zone.cap, arr.length));
+      cursor += take.length;
+      const golden = 2.399963229728653;   // 黄金角，散点均匀不结块
+      take.forEach((s, i) => {
+        const t = (i + 0.5) / Math.max(1, take.length);
+        const ang = i * golden + rnd(s.word, 'a' + salt) * 0.5;
+        // 半径从 0.35 起：不要在圆心堆一坨，让物件铺满整片街区
+        const rad = zone.r * (0.35 + 0.62 * Math.sqrt(t)) * (0.8 + 0.2 * rnd(s.word, 'r' + salt));
+        const x = Math.round((zone.cx + Math.cos(ang) * rad) * 100) / 100;
+        const z = Math.round((zone.cz + Math.sin(ang) * rad * 0.94) * 100) / 100;
+        items.push({
+          id: 'w_' + s.word,
+          word: s.word,
+          zone: zone.name,
+          kind: zone.kind,
+          x, z,
+          y: null,                      // 子应用按地形采样填
+          scale: Math.round((0.85 + rnd(s.word, 's' + salt) * 0.45) * 100) / 100,
+          rot: Math.round(rnd(s.word, 'o' + salt) * Math.PI * 2 * 100) / 100,
+          spec: s.spec,
+          pos: s.pos,
+          tier: s.tier,
+          concreteness: s.concreteness,
+          gloss: s.gloss,
+          phonetic: s.phonetic,
+          tags: s.tags,
+          family: s.family,
+        });
+      });
+      zones.push({
+        name: zone.name, kind: zone.kind, cluster: district.cluster,
+        x: zone.cx, z: zone.cz, r: zone.r, base: zone.base, hint: zone.hint,
+        count: take.length, capacity: zone.cap,
+      });
+    }
+    if (cursor < arr.length) {
+      zones[zones.length - 1].overflow = arr.length - cursor;
+    }
+  }
+
+  const byType = {}, byTier = {}, byKind = {};
+  for (const it of items) {
+    byType[it.spec.type] = (byType[it.spec.type] || 0) + 1;
+    byTier[it.tier] = (byTier[it.tier] || 0) + 1;
+    byKind[it.kind] = (byKind[it.kind] || 0) + 1;
+  }
+  const xs = items.map(i => i.x), zs = items.map(i => i.z);
+  const bounds = items.length ? {
+    minX: Math.min(...xs), maxX: Math.max(...xs),
+    minZ: Math.min(...zs), maxZ: Math.max(...zs),
+  } : { minX: 0, maxX: 0, minZ: 0, maxZ: 0 };
+
+  return {
+    zones,
+    items,
+    bounds,
+    stats: {
+      words: items.length,
+      zones: zones.length,
+      districts: new Set(zones.map(z => z.cluster)).size,
+      byType, byTier, byKind,
+      truncated: specs.length - items.length,
+    },
+  };
+}
+/* ===== PALACE_ENGINE_INLINE_END ===== */
+
+/** 两个引擎的对外接口（内联后这里补出同名命名空间，调用处不用改） */
+const palaceSpecEngine = { buildSpec, parseSenses, parseGloss, pickSense, concretenessOf, nounShapeOf, familyOf, tierOf, VERB_SCENES, ADJ_STATES, PREP_RELATIONS, FAMILY_PREFIXES, CLUSTER_OF };
+const palaceWorldEngine = { CLUSTER_DISTRICTS, DISTRICT_BY_CLUSTER, AREA_PER_ITEM, ZONE_R, capacityOf, layoutDistrict, buildWorld, hash32, rnd };
+
+const PALACE_SCHEMA = 3;            // v5.1.0：世界里的物件 = 单词（实体规格书）
+const PALACE_SCHEMA_V1 = 1;         // v4.9.x：房间 + 标签
+const PALACE_SCHEMA_V2 = 2;         // v5.0.x：槽位 + 自由坐标（没有词也能立编号）
 const PALACE_MAX_LABEL = 40;
 const PALACE_MAX_ZONE = 40;
 const PALACE_MNEMONIC_MAX = 300;
 const PALACE_ROUTES = new Set(['origin', 'sound', 'scene']);
-const PALACE_WORLD_RADIUS = 56;     // 开放世界半径（米），与子应用的地形边界一致
 const PALACE_IMAGE_STYLES = ['ink', 'realistic', 'cartoon', 'ready3d'];
 const PALACE_IMAGE_STYLE_PROMPTS = {
   ink: 'Chinese ink-wash illustration, muted paper tones, soft brush strokes, misty',
@@ -7276,115 +7853,128 @@ const PALACE_IMAGE_STYLE_PROMPTS = {
   cartoon: 'bright cartoon illustration, bold clean outlines, saturated colors',
   ready3d: 'a single isolated object on a plain seamless background, soft studio light, 3D-ready',
 };
+/** 世界里铺哪些词：考纲标签（union = 考研 ∪ 六级） */
+const PALACE_VOCAB_TAGS = ['ky', 'cet6'];
+const PALACE_VOCAB_MIN_LEN = 3;
+const PALACE_VOCAB_MAX_LEN = 14;
+const PALACE_WORLD_CACHE_MS = 10 * 60 * 1000;
 
-/* v5.0.0：开放世界不再「一间一间排开」，而是六个散落的区域。
- * 每个区域有自己的地标（渡口木栈 / 市集棚子 / 石阶 / 书亭 / 松林 / 石堆），
- * 位置给的是世界坐标（米），子应用按同一套坐标种地形、摆地标、放编号。 */
-const PALACE_ZONE_DEFS = [
-  { name: '晨雾渡口', cx: -26, cz: 18, labels: ['系船的木桩', '湿漉漉的跳板', '挂灯的棚柱', '堆着渔网的木箱', '石砌的埠头', '雾里的旧船桨'] },
-  { name: '旧镇市集', cx: 3, cz: 27, labels: ['卖花的木摊', '挂满风铃的棚角', '秤砣压着的账本', '装苹果的藤筐', '染布坊的染缸', '石井边的水桶'] },
-  { name: '石阶山道', cx: 31, cz: 11, labels: ['第三级石阶', '长满青苔的界碑', '半山的木栏', '歇脚的石凳', '刻字的崖壁', '通向山脊的拐角'] },
-  { name: '湖畔书亭', cx: 27, cz: -21, labels: ['亭中的石桌', '摊开的书页', '檐下风铃', '水边的芦苇', '倒影里的桥洞', '晒书的竹架'] },
-  { name: '松林小径', cx: -7, cz: -29, labels: ['第一棵老松', '横倒的枯木', '岔路口的指路牌', '覆满松针的土坡', '林间空地', '苔石上的蘑菇'] },
-  { name: '山脊石堆', cx: -33, cz: -13, labels: ['最高的那块石头', '风化的石缝', '系着褪色布条的木杆', '俯瞰全谷的崖边', '背风的石窝', '下山的路口'] },
-];
+/** 词表缓存：世界布局是纯函数（词表 + 固定 salt），没必要每次请求都重算 */
+const palaceWorldCache = { at: 0, key: '', world: null };
 
-function palaceZoneSlots() {
-  const slots = [];
-  PALACE_ZONE_DEFS.forEach((z, zi) => {
-    const n = z.labels.length;
-    z.labels.forEach((label, si) => {
-      // 同一区域的编号绕着地标散成一圈（半径按序号错开，不是等距一字排开），
-      // 这样走进任何一个区域，编号都在四周而不是排成一条线。
-      const ang = (si / n) * Math.PI * 2 + zi * 0.7;
-      const rad = 2.9 + ((si * 7 + zi * 3) % 5) * 0.45;
-      const x = Math.round((z.cx + Math.cos(ang) * rad) * 100) / 100;
-      const zz = Math.round((z.cz + Math.sin(ang) * rad * 0.92) * 100) / 100;
-      slots.push({ id: `z${zi + 1}s${si + 1}`, zone: z.name, label, x, z: zz });
+/** 从离线 ECDICT 取考纲词（ky ∪ cet6）。词库缺失时返回空数组，世界优雅降级。 */
+function palaceExamVocab() {
+  const db = ecdictOpen();
+  if (!db) return [];
+  try {
+    const rows = db.prepare(
+      `SELECT word, translation, tag, phonetic FROM stardict
+        WHERE (tag LIKE '%ky%' OR tag LIKE '%cet6%')
+          AND word GLOB '[a-z]*'
+          AND LENGTH(word) BETWEEN ? AND ?
+        ORDER BY word`
+    ).all(PALACE_VOCAB_MIN_LEN, PALACE_VOCAB_MAX_LEN);
+    return rows;
+  } catch (e) {
+    appendErrorLog({ source: 'server', level: 'warn', message: '考纲词表读取失败：' + e.message, url: '/api/palace/world' });
+    return [];
+  }
+}
+
+/**
+ * 生成世界布局（带缓存）。
+ * @param {{userId?:string, srs?:object}} opts 用于按记忆强度抬升 tier
+ */
+function palaceBuildWorld(opts = {}) {
+  const fp = ecdictFingerprint();
+  const key = fp + '|' + (opts.userId || '') + '|' + (opts.srsSig || '');
+  if (palaceWorldCache.world && palaceWorldCache.key === key && Date.now() - palaceWorldCache.at < PALACE_WORLD_CACHE_MS) {
+    return palaceWorldCache.world;
+  }
+  const vocab = palaceExamVocab();
+  const srs = opts.srs || {};
+  const specs = vocab.map((r) => {
+    const srsWord = srs.words && srs.words[r.word];
+    return palaceSpecEngine.buildSpec({
+      word: r.word,
+      translation: r.translation,
+      tag: r.tag,
+      phonetic: ecdictNormalizePhonetic(r.phonetic),
+      lapses: srsWord ? Number(srsWord.lapses) || 0 : 0,
+      mastery: srsWord ? Number(srsWord.mastery) || 0 : 0,
+      hasImage: false,
     });
   });
-  return slots;
+  const world = palaceWorldEngine.buildWorld(specs, { seedSalt: 'v510' });
+  palaceWorldCache.at = Date.now();
+  palaceWorldCache.key = key;
+  palaceWorldCache.world = world;
+  return world;
 }
 
-function palaceDefaultLayout() {
-  return { name: '我的宫殿', slots: palaceZoneSlots() };
-}
-
-/** 世界坐标落在哪个区域（最近区域中心），用于「走到哪记到哪」时自动起名。 */
-function palaceZoneNameAt(x, z) {
-  let best = PALACE_ZONE_DEFS[0].name, bestD = Infinity;
-  for (const zone of PALACE_ZONE_DEFS) {
-    const d = Math.hypot(zone.cx - x, zone.cz - z);
-    if (d < bestD) { bestD = d; best = zone.name; }
-  }
-  return best;
-}
-
-/** v4.9.x 的「门厅/客厅/厨房/书房」映射到开放世界的对应区域，老数据也能落在像样的地标旁。 */
-const PALACE_LEGACY_ROOM_ZONES = {
-  门厅: '晨雾渡口',
-  客厅: '旧镇市集',
-  厨房: '石阶山道',
-  书房: '湖畔书亭',
-  卧室: '松林小径',
-};
-
-function legacySlotCoord(index, zoneName) {
-  const zone = PALACE_ZONE_DEFS.find(z => z.name === zoneName) || PALACE_ZONE_DEFS[index % PALACE_ZONE_DEFS.length];
-  const ang = (index * 2.39996) % (Math.PI * 2);
-  const rad = 2.6 + (index % 4) * 0.9;
-  return {
-    zone: zone.name,
-    x: Math.round((zone.cx + Math.cos(ang) * rad) * 100) / 100,
-    z: Math.round((zone.cz + Math.sin(ang) * rad * 0.8) * 100) / 100,
-  };
+/** 世界分片：前端按区拉，避免一次下发 2MB */
+function palaceWorldShard(world, zoneNames) {
+  const want = new Set(zoneNames);
+  const zones = world.zones.filter(z => want.has(z.name));
+  const items = world.items.filter(it => want.has(it.zone));
+  return { zones, items };
 }
 
 function emptyPalace() {
   const atIso = new Date().toISOString();
-  return { schemaVersion: PALACE_SCHEMA, createdAt: atIso, updatedAt: atIso, layout: palaceDefaultLayout(), occupied: {} };
+  return { schemaVersion: PALACE_SCHEMA, createdAt: atIso, updatedAt: atIso, notes: {} };
 }
 
 /** 结构校验：备份/恢复/自动备份三处共用，形状不符一律跳过而不是写坏数据。
- *  v5.0.0 起接受旧版 schema 1（房间式），由 loadPalace 自动迁到开放世界坐标。 */
+ *  v5.1.0 起接受 schema 1（房间式）/ 2（槽位式），读取时自动迁移。 */
 function isPalaceShape(obj) {
   if (!obj || typeof obj !== 'object') return false;
-  if (obj.schemaVersion !== PALACE_SCHEMA && obj.schemaVersion !== PALACE_SCHEMA_V1) return false;
+  if (![PALACE_SCHEMA, PALACE_SCHEMA_V2, PALACE_SCHEMA_V1].includes(obj.schemaVersion)) return false;
+  if (obj.schemaVersion === PALACE_SCHEMA) {
+    return !!obj.notes && typeof obj.notes === 'object' && !Array.isArray(obj.notes);
+  }
+  // 旧版：layout.slots + occupied
   if (!obj.layout || !Array.isArray(obj.layout.slots)) return false;
   if (!obj.occupied || typeof obj.occupied !== 'object' || Array.isArray(obj.occupied)) return false;
   return true;
 }
 
-/** 槽位归一化：缺坐标（旧版数据 / 手改坏）按「区域 + 序号」确定性地补一个坐标，
- *  保证同一份数据每次加载落点一致；坐标一律夹在世界半径内。 */
-function normalizePalaceSlots(raw) {
-  const seen = new Set();
-  const out = [];
-  let fallbackIdx = 0;
-  for (const s of (Array.isArray(raw) ? raw : [])) {
-    if (!s || typeof s !== 'object') continue;
-    const id = String(s.id || '').trim().slice(0, 24);
-    if (!id || seen.has(id)) continue;
-    const label = String(s.label || '').trim().slice(0, PALACE_MAX_LABEL);
-    if (!label) continue;
-    const roomRaw = String(s.room || '').trim();
-    const zoneRaw = String(s.zone || '').trim() || (roomRaw ? (PALACE_LEGACY_ROOM_ZONES[roomRaw] || roomRaw) : '');
-    let zone = zoneRaw.slice(0, PALACE_MAX_ZONE);
-    let x = Number(s.x);
-    let z = Number(s.z);
-    if (!Number.isFinite(x) || !Number.isFinite(z) || !zone) {
-      const auto = legacySlotCoord(fallbackIdx, zone || PALACE_ZONE_DEFS[fallbackIdx % PALACE_ZONE_DEFS.length].name);
-      if (!zone) zone = auto.zone;
-      if (!Number.isFinite(x)) x = auto.x;
-      if (!Number.isFinite(z)) z = auto.z;
-    }
-    fallbackIdx += 1;
-    const clamp = (v) => Math.round(Math.max(-PALACE_WORLD_RADIUS, Math.min(PALACE_WORLD_RADIUS, v)) * 100) / 100;
-    seen.add(id);
-    out.push({ id, zone: zone || '旷野', label, x: clamp(x), z: clamp(z) });
-    if (out.length >= PALACE_MAX_SLOTS) break;
+/** 一条学习笔记的归一化（联想 / 图 / 3D 状态） */
+function normalizePalaceNote(v) {
+  if (!v || typeof v !== 'object') return null;
+  const word = String(v.word || '').trim().toLowerCase();
+  if (!word) return null;
+  const imageUrl = typeof v.imageUrl === 'string' && /^\/images\/[\w.\-]+$/.test(v.imageUrl) ? v.imageUrl.slice(0, 200) : null;
+  return {
+    word,
+    gloss: String(v.gloss || '').slice(0, 200),
+    phonetic: String(v.phonetic || '').slice(0, 60),
+    mnemonic: String(v.mnemonic || '').slice(0, PALACE_MNEMONIC_MAX),
+    route: PALACE_ROUTES.has(v.route) ? v.route : 'scene',
+    hook: String(v.hook || '').slice(0, 120),
+    imageUrl,
+    imagePrompt: imageUrl ? String(v.imagePrompt || '').slice(0, 400) : '',
+    imageStyle: imageUrl && PALACE_IMAGE_STYLES.includes(v.imageStyle) ? v.imageStyle : (imageUrl ? 'ink' : ''),
+    meshReady: !!(imageUrl && v.meshReady),
+    assignedAt: typeof v.assignedAt === 'string' ? v.assignedAt : new Date().toISOString(),
+    lastSeenAt: typeof v.lastSeenAt === 'string' ? v.lastSeenAt : null,
+  };
+}
+
+/** v5.0.x（槽位 + 自由坐标）→ schema 3（物件 = 词）：把每个槽位的词抬成一条词笔记 */
+function migratePalaceV2(raw) {
+  const out = emptyPalace();
+  out.createdAt = typeof raw.createdAt === 'string' ? raw.createdAt : out.createdAt;
+  for (const v of Object.values(raw.occupied || {})) {
+    const note = normalizePalaceNote(v);
+    if (note && !out.notes[note.word]) out.notes[note.word] = note;
   }
   return out;
+}
+
+/** v4.9.x（房间 + 标签）→ schema 3：同样只保留「词 → 联想」这条线 */
+function migratePalaceV1(raw) {
+  return migratePalaceV2(raw);
 }
 
 function loadPalace() {
@@ -7393,39 +7983,22 @@ function loadPalace() {
   const raw = loadJSON(file, null);
   if (!raw) return emptyPalace();
   if (!isPalaceShape(raw)) {
-    // 损坏不静默丢弃：改名留档，再回落空宫殿（与 method_ledger 同一处置口径）
+    // 损坏不静默丢弃：改名留档，再回落空世界（与 method_ledger 同一处置口径）
     try { fs.renameSync(file, `${file}.corrupt-${Date.now()}`); } catch { /* 忽略 */ }
     return emptyPalace();
   }
+  if (raw.schemaVersion === PALACE_SCHEMA_V2) return migratePalaceV2(raw);
+  if (raw.schemaVersion === PALACE_SCHEMA_V1) return migratePalaceV1(raw);
+  // schema 3：逐条归一化，坏条目单独丢弃而不是整份回退
   const p = {
     schemaVersion: PALACE_SCHEMA,
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
-    layout: { name: String(raw.layout.name || '我的宫殿').slice(0, 40), slots: normalizePalaceSlots(raw.layout.slots) },
-    occupied: {},
+    notes: {},
   };
-  const validIds = new Set(p.layout.slots.map(s => s.id));
-  for (const [slotId, v] of Object.entries(raw.occupied)) {
-    if (!validIds.has(slotId) || !v || typeof v !== 'object') continue;
-    const word = String(v.word || '').trim();
-    if (!word) continue;
-    // v5.0.0：一个位置可以带一张「生图」——落盘的是本地 /images/xxx，
-    // 子应用拿它贴成一块立体浮雕挂在编号上（图片 → 3D 的那一段）。
-    const imageUrl = typeof v.imageUrl === 'string' && /^\/images\/[\w.\-]+$/.test(v.imageUrl) ? v.imageUrl.slice(0, 200) : null;
-    p.occupied[slotId] = {
-      word,
-      gloss: String(v.gloss || '').slice(0, 200),
-      phonetic: String(v.phonetic || '').slice(0, 60),
-      mnemonic: String(v.mnemonic || '').slice(0, PALACE_MNEMONIC_MAX),
-      route: PALACE_ROUTES.has(v.route) ? v.route : 'scene',
-      hook: String(v.hook || '').slice(0, 120),
-      imageUrl,
-      imagePrompt: imageUrl ? String(v.imagePrompt || '').slice(0, 400) : '',
-      imageStyle: imageUrl && PALACE_IMAGE_STYLES.includes(v.imageStyle) ? v.imageStyle : (imageUrl ? 'ink' : ''),
-      meshReady: !!(imageUrl && v.meshReady),
-      assignedAt: typeof v.assignedAt === 'string' ? v.assignedAt : new Date().toISOString(),
-      lastSeenAt: typeof v.lastSeenAt === 'string' ? v.lastSeenAt : null,
-    };
+  for (const [k, v] of Object.entries(raw.notes || {})) {
+    const note = normalizePalaceNote(v);
+    if (note) p.notes[k.toLowerCase()] = note;
   }
   return p;
 }
@@ -7435,21 +8008,24 @@ function savePalace(palace) {
   saveJSON(ctxFilePath(PALACE_FILE), palace);
 }
 
-/** 宫殿概览：槽位占用 + 已放词里「到期该复习」的数量（复用 SRS 到期判定）。 */
-function palaceStats(palace) {
+/** 宫殿概览：世界里铺了多少词、其中多少写了联想 / 立了图 / 到期该复习。 */
+function palaceStats(palace, world) {
+  const w = world || palaceBuildWorld({ srs: loadQuizSrs() });
   const store = loadQuizSrs();
   const now = Date.now();
-  const placed = Object.values(palace.occupied);
   let due = 0, mastered = 0;
-  for (const p of placed) {
-    const srs = store.words[p.word];
+  for (const it of w.items) {
+    const srs = store.words[it.word];
     if (srs && srs.dueAt && isoMs(srs.dueAt) <= now) due++;
     if (srs && Number(srs.mastery) >= QUIZ_MASTERED_MASTERY) mastered++;
   }
+  const notes = Object.values(palace.notes || {});
   return {
-    slots: palace.layout.slots.length,
-    occupied: placed.length,
-    free: Math.max(0, palace.layout.slots.length - placed.length),
+    words: w.items.length,
+    zones: w.zones.length,
+    districts: w.stats.districts,
+    annotated: notes.filter(n => n.mnemonic).length,
+    withImage: notes.filter(n => n.imageUrl).length,
     due,
     mastered,
   };
@@ -7510,20 +8086,24 @@ async function palaceMnemonicCandidates(word) {
   return normalizePalaceCandidates(raw, facts.word);
 }
 
-/** 复习结算：把宫殿里的复习结果折算成 SRS 评分并双写流水。 */
+/** 复习结算：把世界里的复习结果折算成 SRS 评分并双写流水。
+ *  v5.1.0：键从槽位 id 改成单词本身——物件就是词，同一个词世界里只有一处。 */
 function settlePalaceReview({ items, mode }) {
   const atIso = new Date().toISOString();
   const palace = loadPalace();
+  const world = palaceBuildWorld({ srs: loadQuizSrs() });
+  const known = new Set(world.items.map(it => it.word));
+  const zoneOf = new Map(world.items.map(it => [it.word, it.zone]));
   const accepted = [];
   for (const it of (Array.isArray(items) ? items : [])) {
     if (!it || typeof it !== 'object') continue;
-    const slotId = String(it.slotId || '').trim();
+    const word = String(it.word || '').trim().toLowerCase();
     const grade = String(it.grade || '').trim();
-    const occ = palace.occupied[slotId];
-    if (!occ) continue;                       // 槽位没词就不记，防止伪造词
+    if (!known.has(word)) continue;           // 世界里没有的词不记，防止伪造
     if (!QUIZ_GRADES.has(grade)) continue;
+    const note = palace.notes[word];
     accepted.push({
-      spelling: occ.word,
+      spelling: word,
       grade,
       confidence: grade === 'again' ? 'guess' : grade === 'hard' ? 'unsure' : 'sure',
       userAnswer: '',
@@ -7532,9 +8112,9 @@ function settlePalaceReview({ items, mode }) {
       kind: 'palace_practice',
       source: 'palace',
       mode: typeof mode === 'string' ? mode.slice(0, 40) : 'review',
-      metaExtra: { slotId, slotLabel: palace.layout.slots.find(s => s.id === slotId)?.label || '', route: occ.route },
+      metaExtra: { word, zone: zoneOf.get(word) || '', route: note ? note.route : '' },
     });
-    occ.lastSeenAt = atIso;
+    if (note) note.lastSeenAt = atIso;
   }
   if (!accepted.length) return { ok: false, reason: 'no_items', applied: 0 };
   const out = applyQuizSrsSession(accepted, 'palace');
@@ -10258,19 +10838,24 @@ async function handleRequest(req, res) {
         return sendJSON(res, 200, { ...methodEffectSummary(days), words: methodWordHints(12) });
       }
 
-      /* ---- v4.9.0：单词记忆宫殿 ---- */
+      /* ---- v5.1.0：记忆宫殿（世界里每个物件就是一个考纲词） ---- */
+
+      /** 世界元信息：区目录 + 统计 + 记忆强度分档（不含物件，物件按区拉） */
       if (p === '/api/palace/state' && req.method === 'GET') {
+        const srs = loadQuizSrs();
+        const world = palaceBuildWorld({ srs });
         const palace = loadPalace();
+        const notes = palace.notes || {};
         return sendJSON(res, 200, {
           ok: true,
-          palace,
-          stats: palaceStats(palace),
-          // v5.0.0：开放世界——前端按同一套区域中心种地形与地标，
-          // 槽位坐标是绝对世界坐标（米），不再有「房间序号」这层映射。
+          schemaVersion: PALACE_SCHEMA,
+          stats: palaceStats(palace, world),
           world: {
-            radius: PALACE_WORLD_RADIUS,
-            zones: PALACE_ZONE_DEFS.map(z => ({ name: z.name, x: z.cx, z: z.cz })),
+            bounds: world.bounds,
+            districts: palaceWorldEngine.CLUSTER_DISTRICTS.map(d => ({ cluster: d.cluster, hint: d.hint, kind: d.kind, x: d.cx, z: d.cz })),
           },
+          zones: world.zones,
+          annotated: Object.keys(notes),
           imageStyles: PALACE_IMAGE_STYLES.map(id => ({
             id,
             label: { ink: '水墨', realistic: '写实', cartoon: '卡通', ready3d: '3D 素材' }[id],
@@ -10283,59 +10868,72 @@ async function handleRequest(req, res) {
         });
       }
 
-      if (p === '/api/palace/assign' && req.method === 'POST') {
+      /** 按区拉物件：一次只要一片街区，避免把 6000 个物件的 2MB 全塞给浏览器 */
+      if (p === '/api/palace/world' && req.method === 'GET') {
+        const srs = loadQuizSrs();
+        const world = palaceBuildWorld({ srs });
+        const raw = String(u.searchParams.get('zones') || '').trim();
+        if (!raw || raw === '*') {
+          // 全量只给调试/门禁用，且带 compact 标记
+          return sendJSON(res, 200, { ok: true, zones: world.zones, items: world.items, stats: world.stats, compact: false });
+        }
+        const names = raw.split(',').map(s => s.trim()).filter(Boolean).slice(0, 60);
+        const shard = palaceWorldShard(world, names);
+        return sendJSON(res, 200, { ok: true, ...shard, stats: world.stats, compact: false });
+      }
+
+      /** 找一个词落在哪：输入单词（或词缀）→ 所在区与坐标，用于「带我去这个词」 */
+      if (p === '/api/palace/find' && req.method === 'GET') {
+        const q = String(u.searchParams.get('q') || '').trim().toLowerCase();
+        if (!q) return sendJSON(res, 400, { ok: false, error: '缺少 q' });
+        const world = palaceBuildWorld({ srs: loadQuizSrs() });
+        const exact = world.items.find(it => it.word === q);
+        const prefix = exact ? null : world.items.filter(it => it.word.startsWith(q)).slice(0, 12);
+        return sendJSON(res, 200, { ok: true, q, exact: exact || null, prefix: prefix || [] });
+      }
+
+      /** 写某个词的联想（物件就是词，键是单词本身） */
+      if (p === '/api/palace/note' && req.method === 'POST') {
         const body = await readBody(req, 16384);
-        const slotId = String(body.slotId || '').trim();
-        if (!slotId) return sendJSON(res, 400, { ok: false, error: '缺少槽位' });
+        const word = String(body.word || '').trim().toLowerCase();
+        if (!word) return sendJSON(res, 400, { ok: false, error: '缺少单词' });
         const palace = loadPalace();
-        if (!palace.layout.slots.some(s => s.id === slotId)) {
-          return sendJSON(res, 400, { ok: false, error: '槽位不存在，请刷新后重试' });
-        }
-        // 空 word = 清空该槽位（把词从宫殿里取下，SRS 记录不动）
-        const word = String(body.word || '').trim();
-        if (!word) {
-          delete palace.occupied[slotId];
-          savePalace(palace);
-          return sendJSON(res, 200, { ok: true, cleared: true, stats: palaceStats(palace) });
-        }
+        const prev = palace.notes[word];
+        const note = prev || normalizePalaceNote({
+          word,
+          gloss: palaceWordFacts(word).gloss,
+          phonetic: palaceWordFacts(word).phonetic,
+          mnemonic: '',
+          route: 'scene',
+          hook: '',
+          imageUrl: null,
+          imagePrompt: '',
+          imageStyle: '',
+          meshReady: false,
+          assignedAt: new Date().toISOString(),
+          lastSeenAt: null,
+        });
+        if (!note) return sendJSON(res, 400, { ok: false, error: '这个词无法建档' });
+        if (body.mnemonic !== undefined) note.mnemonic = String(body.mnemonic || '').slice(0, PALACE_MNEMONIC_MAX);
+        if (body.hook !== undefined) note.hook = String(body.hook || '').slice(0, 120);
+        if (body.route !== undefined && PALACE_ROUTES.has(body.route)) note.route = body.route;
+        // 只留「有内容」的笔记：全空的删掉，避免存档里塞一堆空对象
+        if (!note.mnemonic && !note.hook && !note.imageUrl) delete palace.notes[word];
+        else palace.notes[word] = note;
+        savePalace(palace);
+        return sendJSON(res, 200, { ok: true, note: palace.notes[word] || null, stats: palaceStats(palace) });
+      }
+
+      /** 取某个词的联想（打开物件面板时拉） */
+      if (p === '/api/palace/note' && req.method === 'GET') {
+        const word = String(u.searchParams.get('word') || '').trim().toLowerCase();
+        if (!word) return sendJSON(res, 400, { ok: false, error: '缺少 word' });
+        const palace = loadPalace();
         const facts = palaceWordFacts(word);
-        if (!facts.gloss) {
-          // 无释义也允许放词（有些专有名词查不到），但如实告知，不编造
-          facts.gloss = '';
-        }
-        const prev = palace.occupied[slotId];
-        const keepMnemonic = prev && prev.word.toLowerCase() === word.toLowerCase();
-        palace.occupied[slotId] = {
-          word: facts.word,
-          gloss: facts.gloss,
-          phonetic: facts.phonetic,
-          mnemonic: keepMnemonic ? prev.mnemonic : '',
-          route: keepMnemonic ? prev.route : 'scene',
-          hook: keepMnemonic ? prev.hook : '',
-          imageUrl: keepMnemonic ? (prev.imageUrl || null) : null,
-          imagePrompt: keepMnemonic ? (prev.imagePrompt || '') : '',
-          imageStyle: keepMnemonic ? (prev.imageStyle || '') : '',
-          meshReady: keepMnemonic ? !!prev.meshReady : false,
-          assignedAt: keepMnemonic ? prev.assignedAt : new Date().toISOString(),
-          lastSeenAt: keepMnemonic ? prev.lastSeenAt : null,
-        };
-        savePalace(palace);
-        return sendJSON(res, 200, { ok: true, slotId, placed: palace.occupied[slotId], stats: palaceStats(palace) });
+        return sendJSON(res, 200, { ok: true, word, note: palace.notes[word] || null, facts });
       }
 
-      if (p === '/api/palace/slot' && req.method === 'POST') {
-        const body = await readBody(req, 16384);
-        const slotId = String(body.slotId || '').trim();
-        const palace = loadPalace();
-        const occ = palace.occupied[slotId];
-        if (!occ) return sendJSON(res, 400, { ok: false, error: '这个位置还没有词' });
-        if (body.mnemonic !== undefined) occ.mnemonic = String(body.mnemonic || '').slice(0, PALACE_MNEMONIC_MAX);
-        if (body.hook !== undefined) occ.hook = String(body.hook || '').slice(0, 120);
-        if (body.route !== undefined && PALACE_ROUTES.has(body.route)) occ.route = body.route;
-        savePalace(palace);
-        return sendJSON(res, 200, { ok: true, placed: occ });
-      }
-
+      /** AI 出 3 条联想候选（落盘仍是学习者拍板的那版） */
       if (p === '/api/palace/mnemonic' && req.method === 'POST') {
         const body = await readBody(req, 16384);
         const word = String(body.word || '').trim();
@@ -10350,91 +10948,51 @@ async function handleRequest(req, res) {
         }
       }
 
-      if (p === '/api/palace/layout' && req.method === 'POST') {
-        const body = await readBody(req, 32768);
-        const slots = normalizePalaceSlots(body.slots);
-        if (!slots.length) return sendJSON(res, 400, { ok: false, error: '至少要留一个位置' });
-        const palace = loadPalace();
-        palace.layout = {
-          name: String(body.name || palace.layout.name || '我的宫殿').slice(0, 40),
-          slots,
-        };
-        // 被删掉的槽位其词一并取下（词本身还在 SRS 里，不丢数据）
-        const keep = new Set(slots.map(s => s.id));
-        for (const id of Object.keys(palace.occupied)) if (!keep.has(id)) delete palace.occupied[id];
-        savePalace(palace);
-        return sendJSON(res, 200, { ok: true, palace, stats: palaceStats(palace) });
-      }
-
-      /* v5.0.0：在当前位置立一个新编号（开放世界才可能「走到哪记到哪」）。
-       * 坐标由前端给（米），服务端夹在世界半径内并拒绝离已有编号太近的点；
-       * 只加一个槽位，不动其它位置与已放词。 */
-      if (p === '/api/palace/add-slot' && req.method === 'POST') {
-        const body = await readBody(req, 16384);
-        const palace = loadPalace();
-        if (palace.layout.slots.length >= PALACE_MAX_SLOTS) {
-          return sendJSON(res, 400, { ok: false, error: `最多 ${PALACE_MAX_SLOTS} 个位置` });
-        }
-        const x = Number(body.x);
-        const z = Number(body.z);
-        if (!Number.isFinite(x) || !Number.isFinite(z)) return sendJSON(res, 400, { ok: false, error: '缺少坐标' });
-        const clamp = (v) => Math.round(Math.max(-PALACE_WORLD_RADIUS + 2, Math.min(PALACE_WORLD_RADIUS - 2, v)) * 100) / 100;
-        const px = clamp(x), pz = clamp(z);
-        // 与已有编号至少隔 1.6m，否则两个编号叠在一起必然点不中
-        const tooClose = palace.layout.slots.some(s => Math.hypot(s.x - px, s.z - pz) < 1.6);
-        if (tooClose) return sendJSON(res, 400, { ok: false, error: '离已有编号太近了，往旁边走两步再立' });
-        const zone = String(body.zone || '').trim().slice(0, PALACE_MAX_ZONE) || palaceZoneNameAt(px, pz);
-        const label = String(body.label || '').trim().slice(0, PALACE_MAX_LABEL) || `我脚下的位置 ${palace.layout.slots.length + 1}`;
-        const id = `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
-        palace.layout.slots.push({ id, zone, label, x: px, z: pz });
-        savePalace(palace);
-        return sendJSON(res, 200, { ok: true, slot: { id, zone, label, x: px, z: pz }, palace, stats: palaceStats(palace) });
-      }
-
-      /* v5.0.0：生图 → 3D 的第一段。渲染学习者自己那版联想（以及它改写的画面提示词），
-       * 落本地 /images/ 再挂到这个编号上。图片只「渲染他说的话」——不替他想联想，
-       * 这一步与 simon-says 的立场一致。 */
+      /* 生图 → 3D 第一段：渲染学习者自己那版联想（不替他想），落本地 /images/。 */
       if (p === '/api/palace/image' && req.method === 'POST') {
         const body = await readBody(req, 32768);
-        const slotId = String(body.slotId || '').trim();
+        const word = String(body.word || '').trim().toLowerCase();
+        if (!word) return sendJSON(res, 400, { ok: false, error: '缺少单词' });
         const palace = loadPalace();
-        const occ = palace.occupied[slotId];
-        if (!occ) return sendJSON(res, 400, { ok: false, error: '这个位置还没有词' });
+        const note = palace.notes[word];
         const style = PALACE_IMAGE_STYLES.includes(body.style) ? body.style : 'ink';
-        const mnemonic = String(body.mnemonic || occ.mnemonic || '').trim().slice(0, PALACE_MNEMONIC_MAX);
+        const mnemonic = String(body.mnemonic || (note && note.mnemonic) || '').trim().slice(0, PALACE_MNEMONIC_MAX);
         if (!mnemonic) {
-          return sendJSON(res, 400, { ok: false, error: '先写一句这里的联想，再让 AI 把它画出来' });
+          return sendJSON(res, 400, { ok: false, error: '先写一句这个词的联想，再让 AI 把它画出来' });
         }
-        const prompt = `A mnemonic illustration for the English word "${occ.word}" (meaning: ${occ.gloss || 'n/a'}). `
+        const facts = palaceWordFacts(word);
+        const prompt = `A mnemonic illustration for the English word "${facts.word}" (meaning: ${facts.gloss || 'n/a'}). `
           + `Scene to render: ${mnemonic}. ${PALACE_IMAGE_STYLE_PROMPTS[style]}. No text, no watermark, one clear focal subject.`;
         try {
           const img = (config.llm.mock || config.imageGen?.mock)
-            ? mockImageFile(occ.word)
+            ? mockImageFile(facts.word)
             : await callImageAPI(prompt);
-          occ.imageUrl = img.url;
-          occ.imagePrompt = prompt.slice(0, 400);
-          occ.imageStyle = style;
-          occ.meshReady = false;      // 换了新图就要重新确认「立成 3D」
-          occ.mnemonic = mnemonic;    // 画的就是这一版，顺手落盘（学习者已在此处拍板）
+          const target = note || normalizePalaceNote({ word, gloss: facts.gloss, phonetic: facts.phonetic, mnemonic, route: 'scene', assignedAt: new Date().toISOString() });
+          target.imageUrl = img.url;
+          target.imagePrompt = prompt.slice(0, 400);
+          target.imageStyle = style;
+          target.meshReady = false;      // 换了新图就要重新确认「立成 3D」
+          target.mnemonic = mnemonic;    // 画的就是这一版，顺手落盘（学习者已在此处拍板）
+          palace.notes[word] = target;
           savePalace(palace);
-          return sendJSON(res, 200, { ok: true, placed: occ, url: img.url, prompt });
+          return sendJSON(res, 200, { ok: true, note: target, url: img.url, prompt });
         } catch (e) {
           const noImg = e.code === 'NO_IMG';
           return sendJSON(res, 200, { ok: false, reason: noImg ? 'no_image' : 'image_error', error: e.message });
         }
       }
 
-      /* 图片 → 3D 的第二段：确认这张图立起来（子应用把它贴成带倒角的浮雕网格）。 */
+      /* 图片 → 3D 第二段：确认这张图立起来（子应用把它贴成带倒角的浮雕网格）。 */
       if (p === '/api/palace/mesh' && req.method === 'POST') {
         const body = await readBody(req, 16384);
-        const slotId = String(body.slotId || '').trim();
+        const word = String(body.word || '').trim().toLowerCase();
         const palace = loadPalace();
-        const occ = palace.occupied[slotId];
-        if (!occ) return sendJSON(res, 400, { ok: false, error: '这个位置还没有词' });
-        if (!occ.imageUrl) return sendJSON(res, 400, { ok: false, error: '先让 AI 把联想画成图，再立成 3D' });
-        occ.meshReady = body.meshReady !== false;
+        const note = palace.notes[word];
+        if (!note) return sendJSON(res, 400, { ok: false, error: '这个词还没有建档' });
+        if (!note.imageUrl) return sendJSON(res, 400, { ok: false, error: '先让 AI 把联想画成图，再立成 3D' });
+        note.meshReady = body.meshReady !== false;
         savePalace(palace);
-        return sendJSON(res, 200, { ok: true, placed: occ, meshReady: occ.meshReady });
+        return sendJSON(res, 200, { ok: true, note, meshReady: note.meshReady });
       }
 
       if (p === '/api/palace/settle' && req.method === 'POST') {
@@ -10443,7 +11001,6 @@ async function handleRequest(req, res) {
         if (!out.ok) return sendJSON(res, 400, { ok: false, reason: out.reason, error: '没有可结算的复习记录' });
         return sendJSON(res, 200, out);
       }
-
       // 结束会话 -> 生成助记
       if (p === '/api/session/finish' && req.method === 'POST') {
         const body = await readBody(req);

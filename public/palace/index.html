@@ -13,7 +13,7 @@
 <div id="boot" class="overlay center">
   <div class="boot-card">
     <div class="boot-title">单词记忆宫殿</div>
-    <div class="boot-sub" id="bootMsg">正在铺开这片谷地…</div>
+    <div class="boot-sub" id="bootMsg">正在把考纲词铺成一片世界…</div>
   </div>
 </div>
 
@@ -22,21 +22,24 @@
   <div class="hud-left">
     <span id="hudRoom">旷野</span>
     <span class="dot">·</span>
-    <span id="hudCount">0 / 0</span>
+    <span id="hudCount">0 / 0 词已写联想</span>
     <span class="dot">·</span>
     <span id="hudDue">0 词到期</span>
     <span class="dot">·</span>
     <span id="hudNear" class="hud-near">—</span>
   </div>
   <div class="hud-right">
-    <button id="btnAddSlot" type="button" class="pill">在脚下立编号</button>
+    <div class="find-box">
+      <input id="findInput" type="text" placeholder="找一个词…" autocomplete="off" spellcheck="false">
+      <button id="btnFind" type="button" class="pill">带我去</button>
+    </div>
     <button id="btnMap" type="button" class="pill">鸟瞰 M</button>
-    <button id="btnReview" type="button" class="pill solid">开始复习</button>
+    <button id="btnReview" type="button" class="pill solid">复习 R</button>
     <button id="btnHelp" type="button" class="pill">操作</button>
   </div>
 </header>
 
-<!-- 视角提示：不安全的 HTTP 环境下会显示 -->
+<!-- 视角提示 -->
 <div id="lockHint" class="hint" hidden>
   <span id="lockHintText"></span>
   <button id="btnLock" type="button" class="pill solid">进入第一人称</button>
@@ -47,7 +50,7 @@
 
 <!-- 靠近提示 -->
 <div id="proximity" class="prompt" hidden>
-  <b id="proxNum">1</b>
+  <b id="proxWord">word</b>
   <span id="proxLabel"></span>
   <span class="key">E</span>
 </div>
@@ -55,7 +58,7 @@
 <!-- 鸟瞰条 -->
 <div id="mapBar" class="map-bar" hidden>
   <div class="map-bar-row">
-    <span class="map-title">鸟瞰全谷</span>
+    <span class="map-title">鸟瞰全图</span>
     <span id="mapStat" class="map-stat"></span>
     <span class="map-tip">点地图任意位置直接落过去</span>
     <button id="btnMapExit" type="button" class="pill">回到地面</button>
@@ -66,19 +69,21 @@
 <!-- 轻提示 -->
 <div id="toast" class="toast" hidden></div>
 
-<!-- 槽位面板 -->
-<aside id="slotPanel" class="panel" hidden>
+<!-- 物件面板：物件本身就是这个词 -->
+<aside id="entityPanel" class="panel" hidden>
   <div class="panel-head">
     <div>
-      <div class="panel-kicker" id="slotWhere">—</div>
-      <div class="panel-title" id="slotWord">—</div>
-      <div class="panel-gloss" id="slotGloss"></div>
+      <div class="panel-kicker" id="entWhere">—</div>
+      <div class="panel-title" id="entWord">—</div>
+      <div class="panel-gloss" id="entGloss"></div>
     </div>
-    <button id="slotClose" type="button" class="icon-btn" aria-label="关闭">×</button>
+    <button id="entClose" type="button" class="icon-btn" aria-label="关闭">×</button>
   </div>
 
+  <div class="spec-line" id="entSpec"></div>
+
   <div class="field">
-    <label for="mnemonicInput">这里的联想（你自己拍板的那一版）</label>
+    <label for="mnemonicInput">你给这个词想的画面（写下来，世界记住你这一版）</label>
     <textarea id="mnemonicInput" rows="3" maxlength="300" placeholder="把词形、发音、词义一起钩进一个怪画面里"></textarea>
     <div class="field-foot">
       <span id="mnemonicCount">0 / 300</span>
@@ -89,15 +94,13 @@
   <div class="row">
     <button id="btnGenCand" type="button" class="pill solid">AI 出 3 条候选</button>
     <button id="btnSaveMnemonic" type="button" class="pill">保存</button>
-    <button id="btnClearSlot" type="button" class="pill danger">取下这个词</button>
   </div>
 
   <div id="candBox" class="cands" hidden></div>
 
-  <!-- v5.0.0：生图 → 3D -->
-  <section id="imgBox" class="imgbox" hidden>
+  <section class="imgbox">
     <div class="imgbox-head">
-      <span class="imgbox-title">把联想画出来 · 立成 3D</span>
+      <span class="imgbox-title">把这个画面画出来 · 立在物件旁</span>
       <select id="imgStyle" class="mini-select" aria-label="画风">
         <option value="ink">水墨</option>
         <option value="realistic">写实</option>
@@ -106,7 +109,7 @@
       </select>
     </div>
     <div class="imgbox-body">
-      <img id="imgPreview" class="img-preview" alt="这一处的联想图" hidden>
+      <img id="imgPreview" class="img-preview" alt="这个词的联想图" hidden>
       <div class="imgbox-actions">
         <button id="btnGenImage" type="button" class="pill solid">让 AI 画出来</button>
         <button id="btnMesh" type="button" class="pill" hidden>立成 3D</button>
@@ -115,14 +118,7 @@
     <div id="imgMsg" class="msg"></div>
   </section>
 
-  <div class="swap">
-    <label for="swapInput">换成别的词放到这里</label>
-    <div class="row">
-      <input id="swapInput" type="text" autocomplete="off" spellcheck="false" placeholder="输入单词，例如 abandon">
-      <button id="btnSwap" type="button" class="pill">放入</button>
-    </div>
-    <div id="swapMsg" class="msg"></div>
-  </div>
+  <div id="entMsg" class="msg"></div>
 </aside>
 
 <!-- 复习面板 -->
@@ -135,7 +131,7 @@
     <button id="rvQuit" type="button" class="icon-btn" aria-label="退出复习">×</button>
   </div>
 
-  <div id="rvCue" class="rv-cue">看清这个位置，先在心里回想。</div>
+  <div id="rvCue" class="rv-cue">看清这个物件，先在心里回想它是什么词。</div>
   <div id="rvReveal" class="rv-reveal" hidden>
     <div class="rv-word" id="rvWord"></div>
     <div class="rv-gloss" id="rvGloss"></div>
@@ -159,7 +155,7 @@
     <div class="boot-title" id="doneTitle">这一轮复习完成</div>
     <div class="boot-sub" id="doneSub"></div>
     <div class="row center">
-      <button id="btnDoneBack" type="button" class="pill solid">回到宫殿</button>
+      <button id="btnDoneBack" type="button" class="pill solid">回到世界</button>
     </div>
   </div>
 </div>
@@ -167,16 +163,16 @@
 <!-- 操作说明 -->
 <div id="helpBox" class="overlay center" hidden>
   <div class="boot-card help">
-    <div class="boot-title">怎么走</div>
+    <div class="boot-title">这个世界怎么用</div>
     <ul class="help-list">
+      <li><b>每个物件就是一个单词</b>——牛是 cattle、斧是 axe、塔是抽象词。看到物件就想词。</li>
       <li><b>W A S D</b> 或方向键：随意走；按住 <b>Shift</b> 跑</li>
-      <li><b>鼠标</b>：转头（第一人称需点一次画面；本机 / HTTPS 下可用）</li>
-      <li><b>拖动</b>：外网 HTTP 下改用拖动转头，或点地面直接走过去</li>
-      <li><b>E</b> 或点编号：打开这个位置的词</li>
-      <li><b>G</b> 或「在脚下立编号」：走到哪记到哪，自己加一个位置</li>
-      <li><b>M</b>：鸟瞰全谷，点一下直接过去　<b>V</b>：切换显示词名</li>
-      <li><b>R</b>：开始 / 继续复习　<b>Esc</b>：关闭面板</li>
-      <li>面板里：先写联想 →「让 AI 画出来」→「立成 3D」，图会变成一块浮雕立在编号旁</li>
+      <li><b>鼠标</b>：转头（第一人称需点一次画面）　<b>拖动</b>：HTTP 下直接拖</li>
+      <li><b>点地面</b>：走过去　<b>E</b> 或点物件：打开它</li>
+      <li><b>M</b>：鸟瞰全图，点一下直接落过去　<b>V</b>：开关词牌</li>
+      <li><b>R</b>：复习（优先考你写过联想的词）　<b>Esc</b>：关闭面板</li>
+      <li>面板里：写下你为这个词想的画面 →「让 AI 画出来」→「立成 3D」，图会变成浮雕立在物件旁</li>
+      <li>顶部搜索框：输入任何考纲词，直接带你过去</li>
     </ul>
     <div class="row center">
       <button id="btnHelpClose" type="button" class="pill solid">知道了</button>

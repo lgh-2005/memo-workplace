@@ -67,6 +67,7 @@ html, body {
    这里曾经漏掉 #hud：未登录 / 打开失败时载入卡片已经报错，HUD 却还露着
    「开始复习」「操作」两个按钮，点了没反应。 */
 #hud[hidden] { display: none; }
+.find-box input { box-sizing: border-box; }
 
 /* ---------- 通用控件 ---------- */
 .pill {
@@ -442,4 +443,40 @@ html, body {
   .prompt { top: 52%; }
   .map-bar { font-size: 11.5px; gap: 8px; padding: 8px 10px; }
   .img-preview { width: 92px; height: 92px; }
+}
+
+/* ---------- v5.1.0：物件面板 / 搜索 / 规格行 ---------- */
+.find-box { display: flex; align-items: center; gap: 6px; }
+.find-box input {
+  width: 132px;
+  min-height: 40px;
+  font: inherit;
+  font-size: 13px;
+  color: #fff;
+  background: rgba(20, 18, 16, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 999px;
+  padding: 0 14px;
+  backdrop-filter: blur(8px);
+}
+.find-box input::placeholder { color: rgba(255, 255, 255, 0.62); }
+.find-box input:focus { outline: 2px solid rgba(201, 113, 79, 0.5); }
+
+.spec-line {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--ink-soft);
+  border-left: 3px solid var(--brick);
+  background: var(--brick-soft);
+  border-radius: 6px;
+  padding: 9px 12px;
+}
+.spec-line:empty { display: none; }
+
+@media (max-width: 900px) {
+  .find-box input { width: 96px; }
+}
+@media (max-width: 560px) {
+  .find-box { order: -1; width: 100%; }
+  .find-box input { flex: 1; width: auto; }
 }
