@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'wb-shell-v5.1.0';
+const SHELL_CACHE = 'wb-shell-v5.2.0';
 const SHELL_ASSETS = [
   '/',
   '/index.html',

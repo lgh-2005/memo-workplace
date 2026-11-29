@@ -1,31 +1,38 @@
-/* 单词记忆宫殿 · 3D 子应用（v5.1.0 · 物件就是单词）
+/* 单词记忆宫殿 · 3D 子应用（v5.2.0 · 一个有地貌有地标的开放世界）
  *
- * 为什么是「物件就是单词」而不是「编号 + 空槽位」：
- *  - v4.9 是房间 + 编号，v5.0 是开放世界但还是「编号飘在空地上」。用户明确指出：
- *    要的是一个装着**我要学的词**的开放世界，里面的物体都对应一个能联想的词。
- *  - 所以本版世界里**没有编号**：每块地、每棵树、每头牲口、每把斧、每座亭子，
- *    本身就是某个考纲词（考研 ∪ 六级，6045 个），词刻在物件上。
- *    走进去看到的是「牛」，不是「③」。
+ * 版本口径：
+ *  - v4.9 是「房间 + 编号」；v5.0 换成开放世界但装的还是编号；
+ *  - v5.1 让每件物件就是一个考纲词（6045 个），但用户反馈「太简陋、太抽象、太难看」；
+ *  - v5.2 做的是**场景本身**：色调映射与暖阳光照、起伏地貌与积水、远山天际线、
+ *    每街区一座地标（钟楼/熔炉/栈桥/喷泉/方尖碑…）、碎石路连通、万物单次 draw call。
  *
- * 物件怎么长：服务端下发「实体规格书」（spec.type / spec.shape），
- * 这里是它的渲染器——animal 长成四足、tool 长成器物、building 长成屋宇、
- * animation 是定格的动作瞬间、material 是材质对比、relation 是空间关系装置。
- * 规格书由 scripts/palace-spec.cjs 离线生成，AI 只做增强，不参与地基。
+ * 三块地基（都能单独测）：
+ *   kit.js     造型工具箱：几何烘焙成单 Mesh、人形骨架、常用素材
+ *   shapes.js  造型库：抽象 30 原型 / 形容词 44 材质 / 动词 80 动作 / 实体 11 类多变体
+ *   world.js   世界层：天空、光照、远山、地形、道路、地标、散布
  *
  * 为什么按区拉物件：6045 个物件的完整布局约 1.9MB。一次全塞给浏览器会卡；
  * 所以按街区（zone）分片拉，走远了再拉下一片，视距外的不渲染。
  */
 
 import * as THREE from './vendor/three.module.min.js';
+import { buildShape } from './shapes.js';
+import { Buf, C, shade, rndOf, cyl, sph, panel, contactShadow, finish } from './kit.js';
+import {
+  buildSky, buildLights, buildFarHills, buildTerrain, buildRoads,
+  buildLandmark, buildGate, scatterDecor,
+} from './world.js';
 
 /* ============================ 常量 ============================ */
-const EYE = 1.62;
-const SPEED = 4.6;
+const EYE = 1.68;
+const SPEED = 4.8;
 const RUN_MULT = 2.0;
 const TURN_DRAG = 0.0032;
-const NEAR_DIST = 3.2;             // 「靠近提示」距离
-const VIEW_DIST = 46;              // 视距：更远的物件不建网格
-const SHARD_DIST = 72;             // 距这个距离内的街区才拉数据
+const NEAR_DIST = 3.6;             // 「靠近提示」距离
+const VIEW_DIST = 92;              // 视距：更远的物件不建网格（合并后开销大降，可以放宽）
+const LABEL_DIST = 30;             // 词牌只给这个距离内的最近几件挂
+const SHARD_DIST = 130;            // 距这个距离内的街区才拉数据
+const LANDMARK_DIST = 165;         // 距这个距离内的街区才立地标（几何大，走近再建）
 const GRADE_ORDER = ['again', 'hard', 'good'];
 
 /* ============================ 状态 ============================ */
@@ -58,6 +65,8 @@ const S = {
   nearest: null,
   imagePanels: [],
   booted: false,
+  landmarkZones: new Set(),   // 已经立过地标的街区
+  labelBudget: null,          // 当前该挂词牌的物件集合
 };
 
 const $ = (id) => document.getElementById(id);
@@ -65,78 +74,45 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const smooth = (t) => t * t * (3 - 2 * t);
 
 /* ============================ 地形 ============================ */
-/** 世界地形高度（米）。街区中心压平，让物件有站立面。 */
+/** 世界地形高度（米）。街区中心压平，让物件有站立面。
+ *  比 v5.1 起伏更明显：有台地、有河谷，走起来才有「地貌」而不是「毯子」。 */
 function groundY(x, z) {
+  // 起伏比 v5.1 更大：低幅长波给「盆地/台地」，短波给「土包」，
+  // 这样即使在街区之间的空地，地面也不是一块平板。
   let h =
-    Math.sin(x * 0.031) * Math.cos(z * 0.028) * 2.4 +
-    Math.sin((x + z) * 0.017) * 1.6 +
-    Math.cos(x * 0.009 - z * 0.011) * 3.4;
+    Math.sin(x * 0.028) * Math.cos(z * 0.024) * 4.6 +
+    Math.sin((x + z) * 0.014) * 2.8 +
+    Math.cos(x * 0.008 - z * 0.010) * 5.6 +
+    Math.sin(x * 0.071 + 0.4) * Math.cos(z * 0.063) * 0.85 +
+    Math.sin(x * 0.155) * Math.sin(z * 0.132) * 0.45;
+  // 一条从西北向东南的低谷（河流/道路的走向），让地形有方向感
+  const valley = Math.abs((x * 0.72 + z * 0.69) - 20);
+  h -= Math.max(0, 1 - valley / 46) ** 2 * 3.4;
+  // 外圈抬高，形成盆地感（视线边界不会被地平线切断）
+  const rr = Math.hypot(x, z);
+  if (rr > 210) h += (rr - 210) * 0.14;
   // 街区压平
   for (const zone of S.zones) {
     const d = Math.hypot(x - zone.x, z - zone.z);
-    if (d > zone.r + 8) continue;
-    const k = smooth(clamp(1 - d / (zone.r + 8), 0, 1));
-    h = h * (1 - k * 0.9) + (zone.base || 0) * (k * 0.9);
+    if (d > zone.r + 10) continue;
+    const k = smooth(clamp(1 - d / (zone.r + 10), 0, 1));
+    h = h * (1 - k * 0.92) + (zone.base || 0) * (k * 0.92);
   }
   return h;
 }
 
-function buildTerrain() {
-  const R = 300;
-  const geo = new THREE.PlaneGeometry(R * 2, R * 2, 200, 200);
-  const pos = geo.attributes.position;
-  const colors = new Float32Array(pos.count * 3);
-  const cGrass = new THREE.Color(0x7d9257);
-  const cDry = new THREE.Color(0x9a9a60);
-  const cEarth = new THREE.Color(0x7a6a50);
-  const cRock = new THREE.Color(0x8d8677);
-  const tmp = new THREE.Color();
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = -pos.getY(i);
-    const h = groundY(x, z);
-    pos.setZ(i, h);
-    const hx = groundY(x + 1.5, z) - groundY(x - 1.5, z);
-    const hz = groundY(x, z + 1.5) - groundY(x, z - 1.5);
-    const slope = Math.min(1, Math.hypot(hx, hz) / 3.2);
-    tmp.copy(cGrass).lerp(cDry, clamp((Math.sin(x * 0.05) * Math.cos(z * 0.04) + 1) / 2, 0, 1) * 0.5);
-    tmp.lerp(cEarth, slope * 0.7);
-    tmp.lerp(cRock, clamp((h - 5) / 4, 0, 1) * 0.5);
-    colors[i * 3] = tmp.r; colors[i * 3 + 1] = tmp.g; colors[i * 3 + 2] = tmp.b;
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 }));
-  mesh.rotation.x = -Math.PI / 2;
-  scene.add(mesh);
-  return mesh;
-}
-
-function buildSky() {
-  const cv = document.createElement('canvas');
-  cv.width = 8; cv.height = 256;
-  const g = cv.getContext('2d');
-  const grad = g.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0.0, '#6f8fa8');
-  grad.addColorStop(0.30, '#9db2be');
-  grad.addColorStop(0.55, '#cfcec0');
-  grad.addColorStop(0.75, '#e8d9c1');
-  grad.addColorStop(1.0, '#c0a98c');
-  g.fillStyle = grad; g.fillRect(0, 0, 8, 256);
-  const tex = new THREE.CanvasTexture(cv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  scene.add(new THREE.Mesh(
-    new THREE.SphereGeometry(700, 32, 24),
-    new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, depthWrite: false, fog: false })
-  ));
-}
-
 /* ============================ three 基础 ============================ */
 let renderer, scene, camera, clock;
-let terrainMesh = null;
-let entityGroup, labelGroup;
+let terrainMesh = null, waterMesh = null, sky = null, lights = null;
+let entityGroup, labelGroup, landmarkGroup, decor = null;
 const entities = [];        // {word, group, label, item, dist}
+const landmarks = [];       // {mesh, height, x, z, radius, zone}
 let hovered = null;
+
+/** 世界渲染质量：像素比上限 1.6（合并几何后仍要照顾集显），
+ *  同时开 ACES 色调映射——旧版没有色调映射，暖阳照在灰绿地面上一片发闷。 */
+const PIXEL_RATIO_MAX = 1.6;
+const WATER_LEVEL = -1.8;
 
 function hasSecureContext() {
   return (typeof window.isSecureContext === 'boolean')
@@ -145,28 +121,31 @@ function hasSecureContext() {
 }
 
 function initThree() {
-  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, PIXEL_RATIO_MAX));
   renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  // 色调映射 + 曝光：这一条决定了「有光」还是「灰蒙蒙」
+  // 色调映射实测（同视角截图采样）：AgX 饱和度只有 0.19、ACES 0.31、Linear 0.32 但高光会爆。
+  // 选 ACES + 1.12 曝光：草地与物件都保得住颜色，天空也不会过曝。
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
   $('stage').appendChild(renderer.domElement);
 
   scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0xc3c6bb, 0.0042);
-  camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.08, 900);
+  // 雾与天际线同色（c4c2b2），远山不会被雾切成「贴片」
+  scene.fog = new THREE.FogExp2(0xd6cfba, 0.0021);
+  camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 1600);
 
   clock = new THREE.Clock();
-  scene.add(new THREE.HemisphereLight(0xf3ead8, 0x4d5340, 1.95));
-  const sun = new THREE.DirectionalLight(0xffe9c4, 1.35);
-  sun.position.set(60, 90, 30);
-  scene.add(sun);
-  const fill = new THREE.DirectionalLight(0x9fb4d8, 0.4);
-  fill.position.set(-60, 40, -50);
-  scene.add(fill);
+  lights = buildLights(scene, new THREE.Vector3(-0.42, 0.62, -0.66).normalize());
 
   entityGroup = new THREE.Group();
   labelGroup = new THREE.Group();
+  landmarkGroup = new THREE.Group();
   scene.add(entityGroup);
   scene.add(labelGroup);
+  scene.add(landmarkGroup);
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
@@ -175,504 +154,99 @@ function initThree() {
   });
 }
 
-/* ============================ 造型工具 ============================ */
-function mat(color, opts = {}) {
-  return new THREE.MeshStandardMaterial({
-    color, roughness: opts.rough ?? 0.9, metalness: opts.metal ?? 0,
-    emissive: opts.emissive ?? 0x000000, emissiveIntensity: opts.emissiveIntensity ?? 1,
-    flatShading: !!opts.flat, transparent: !!opts.transparent, opacity: opts.opacity ?? 1,
-  });
-}
-function mbox(w, h, d, color, o = {}) {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(color, o));
-  m.position.set(o.x || 0, o.y || 0, o.z || 0);
-  if (o.rx) m.rotation.x = o.rx;
-  if (o.ry) m.rotation.y = o.ry;
-  if (o.rz) m.rotation.z = o.rz;
-  return m;
-}
-function mcyl(rt, rb, h, color, o = {}) {
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, o.seg || 10), mat(color, o));
-  m.position.set(o.x || 0, o.y || 0, o.z || 0);
-  if (o.rx) m.rotation.x = o.rx;
-  if (o.ry) m.rotation.y = o.ry;
-  if (o.rz) m.rotation.z = o.rz;
-  return m;
-}
-function msph(r, color, o = {}) {
-  const m = new THREE.Mesh(new THREE.SphereGeometry(r, o.seg || 12, o.seg2 || 10), mat(color, o));
-  m.position.set(o.x || 0, o.y || 0, o.z || 0);
-  if (o.sx || o.sy || o.sz) m.scale.set(o.sx || 1, o.sy || 1, o.sz || 1);
-  return m;
-}
-function mcone(r, h, color, o = {}) {
-  const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, o.seg || 8), mat(color, o));
-  m.position.set(o.x || 0, o.y || 0, o.z || 0);
-  if (o.rx) m.rotation.x = o.rx;
-  if (o.ry) m.rotation.y = o.ry;
-  if (o.rz) m.rotation.z = o.rz;
-  return m;
-}
-
-/* ============================ 物件造型（按 spec.shape） ============================
- * 这里不再有「编号」。每个 shape 对应一件看得懂的立体物，words 刻在它表面或头顶的牌子上。
- */
-
-/** 走兽：躯干 + 颈 + 头 + 四条腿 + 尾，按词哈希在「牛羊鹿马」的体量之间变化。
- *  第一版是一个压扁的球+一个小球，从侧面看只是一坨棕色肉团，完全认不出是牛。 */
-function shapeAnimal(g, s) {
-  const h = (s && s._h) || 0;
-  const hide = [0x8a6b4a, 0x6f5539, 0x9a7b58, 0x7a6448][h % 4];
-  const dark = [0x5b4630, 0x4e3f2e, 0x6a5540, 0x54432f][h % 4];
-  const sizeK = 0.85 + (h % 3) * 0.18;         // 体量变化
-  const legH = 0.62 * sizeK;
-  const bodyY = legH + 0.38 * sizeK;
-  // 躯干：长椭球，沿 x 轴（头朝 +x）
-  g.add(msph(0.52 * sizeK, hide, { y: bodyY, sx: 1.75, sy: 0.92, sz: 0.95 }));
-  // 颈 + 头：向前上方伸出去，轮廓才像牲口
-  g.add(mcyl(0.17 * sizeK, 0.24 * sizeK, 0.5 * sizeK, hide, { x: 0.72 * sizeK, y: bodyY + 0.28 * sizeK, rz: -0.55 }));
-  g.add(msph(0.27 * sizeK, hide, { x: 1.02 * sizeK, y: bodyY + 0.5 * sizeK, sz: 0.92, sy: 0.9 }));
-  // 口鼻
-  g.add(msph(0.13 * sizeK, dark, { x: 1.24 * sizeK, y: bodyY + 0.42 * sizeK, sy: 0.8 }));
-  // 耳
-  for (const dz of [-0.18, 0.18]) g.add(mbox(0.1, 0.16, 0.04, hide, { x: 0.95 * sizeK, y: bodyY + 0.7 * sizeK, z: dz * sizeK, rz: 0.4 }));
-  // 四条腿（前后两对）
-  for (const dx of [-0.42, 0.4]) for (const dz of [-0.3, 0.3]) {
-    g.add(mcyl(0.085 * sizeK, 0.075 * sizeK, legH, dark, { x: dx * sizeK, y: legH / 2, z: dz * sizeK }));
-  }
-  // 尾
-  g.add(mcyl(0.05 * sizeK, 0.07 * sizeK, 0.5 * sizeK, dark, { x: -0.9 * sizeK, y: bodyY + 0.1 * sizeK, rz: 0.9 }));
-  // 犄角（部分品种才有）
-  if (h % 2 === 0) for (const dz of [-0.14, 0.14]) g.add(mcone(0.07 * sizeK, 0.22 * sizeK, 0xd8c7a8, { x: 0.98 * sizeK, y: bodyY + 0.78 * sizeK, z: dz * sizeK, rx: dz > 0 ? 0.3 : -0.3 }));
-  return bodyY + 0.9 * sizeK;
-}
-
-function shapePlant(g, s) {
-  const green = 0x4a6a45, trunk = 0x5b4630;
-  g.add(mcyl(0.13, 0.22, 1.4, trunk, { y: 0.7 }));
-  g.add(mcone(1.05, 1.7, green, { y: 1.85, flat: true }));
-  g.add(mcone(0.82, 1.5, 0x557a4f, { y: 2.72, flat: true }));
-  g.add(mcone(0.55, 1.2, 0x628a55, { y: 3.42, flat: true }));
-  return 4.2;
-}
-
-function shapeFood(g, s) {
-  g.add(mbox(1.0, 0.18, 0.8, 0x8a6b4a, { y: 0.55 }));                   // 摊板
-  g.add(mcyl(0.34, 0.3, 0.42, 0xb5563c, { y: 0.86 }));                  // 果
-  g.add(mcyl(0.26, 0.22, 0.34, 0xc99a4b, { x: 0.42, y: 0.82 }));
-  g.add(mcyl(0.24, 0.2, 0.3, 0x7d8f5a, { x: -0.4, y: 0.8 }));
-  for (const dx of [-0.42, 0.42]) g.add(mcyl(0.06, 0.07, 0.55, 0x6e5a42, { x: dx, y: 0.28 }));
-  return 1.3;
-}
-
-function shapeBuilding(g, s) {
-  const wall = 0xb9a98f, roof = 0x8a4a3a;
-  g.add(mbox(2.0, 1.7, 1.7, wall, { y: 0.85 }));
-  g.add(mbox(2.3, 0.16, 2.0, roof, { y: 1.78 }));
-  g.add(mbox(2.0, 0.9, 1.4, roof, { y: 2.2, rz: 0.42, ry: Math.PI / 4 }));  // 坡顶
-  g.add(mbox(0.42, 0.9, 0.06, 0x5b4630, { y: 0.45, z: 0.86 }));              // 门
-  g.add(mbox(0.34, 0.34, 0.06, 0x9fc4d0, { x: -0.6, y: 1.2, z: 0.86, emissive: 0x6a8a96 }));
-  return 2.9;
-}
-
-function shapeTool(g, s) {
-  // 一把立起来的斧头（最典型的器物），其它器物按同构做
-  g.add(mcyl(0.07, 0.09, 1.5, 0x7a5a3e, { y: 0.75 }));                  // 柄
-  g.add(mbox(0.7, 0.5, 0.12, 0x9aa2a8, { x: 0.28, y: 1.5, metal: 0.55, rough: 0.35 }));  // 斧刃
-  g.add(mbox(0.16, 0.42, 0.16, 0x7a5a3e, { y: 1.42 }));
-  return 1.9;
-}
-
-function shapeVehicle(g, s) {
-  g.add(mbox(1.5, 0.35, 2.8, 0x6b563f, { y: 0.4 }));                    // 船体
-  g.add(mbox(1.7, 0.16, 3.0, 0x7d6448, { y: 0.62 }));
-  for (const dx of [-0.76, 0.76]) g.add(mbox(0.12, 0.4, 2.9, 0x8a7154, { x: dx, y: 0.84 }));
-  g.add(mcyl(0.05, 0.06, 2.2, 0x6e5a42, { y: 1.6 }));                    // 桅杆
-  g.add(mbox(1.6, 1.1, 0.04, 0xd8cbb0, { x: 0.8, y: 2.0, rz: 0.05 }));   // 帆
-  return 2.6;
-}
-
-function shapePerson(g, s) {
-  const skin = 0xd8b08a, cloth = 0x6a7a8a;
-  g.add(mcyl(0.18, 0.26, 0.9, cloth, { y: 0.95 }));                     // 身
-  g.add(msph(0.22, skin, { y: 1.62 }));                                 // 头
-  for (const dx of [-0.24, 0.24]) g.add(mcyl(0.07, 0.07, 0.7, cloth, { x: dx, y: 0.35 }));
-  for (const dx of [-0.28, 0.28]) g.add(mcyl(0.06, 0.06, 0.62, skin, { x: dx, y: 1.05, rz: dx > 0 ? -0.25 : 0.25 }));
-  return 2.1;
-}
-
-function shapeBody(g, s) {
-  // 身体部位：一颗心脏的抽象造型（可辨识、不吓人）
-  g.add(msph(0.5, 0xa8433f, { y: 1.0, sx: 1.15, sy: 1.1, sz: 0.9, rough: 0.6 }));
-  g.add(mcyl(0.16, 0.2, 0.6, 0x8a3835, { x: -0.28, y: 1.55, rz: 0.35 }));
-  g.add(mcyl(0.16, 0.2, 0.6, 0x8a3835, { x: 0.28, y: 1.55, rz: -0.35 }));
-  return 1.7;
-}
-
-function shapeNature(g, s) {
-  const rock = 0x8b857a;
-  g.add(new THREE.Mesh(new THREE.IcosahedronGeometry(1.15, 0), mat(rock, { flat: true })).translateY(0.9));
-  g.add(new THREE.Mesh(new THREE.IcosahedronGeometry(0.62, 0), mat(0x9a9384, { flat: true })).translateX(0.85).translateY(0.5));
-  g.add(mcone(0.9, 1.9, 0x4a6a45, { y: 2.2, flat: true }));             // 山的意思
-  return 3.0;
-}
-
-function shapePlace(g, s) {
-  g.add(mbox(2.4, 0.1, 2.4, 0x9a9384, { y: 0.5 }));                     // 广场
-  for (const [dx, dz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) g.add(mcyl(0.1, 0.12, 1.1, 0x7a5a3e, { x: dx, y: 0.9, z: dz }));
-  g.add(mbox(2.6, 0.12, 2.6, 0xb9a98f, { y: 1.5 }));                    // 顶棚
-  return 2.2;
-}
-
-/** 动词：定格的动作瞬间 */
-function shapeAction(g, s, shape) {
-  if (shape === 'pour') {
-    // 茶壶：整只壶装进一个 group，再整体倾斜——不这么做的话壶嘴、把手、壶身会各自旋转，
-    // 散成一堆碎片（第一版就是这个毛病）。壶嘴朝 +x，水柱垂直落到杯里。
-    const pot = new THREE.Group();
-    const clay = 0x9a6a4e;
-    const lid = 0xb98a6a;
-    pot.add(msph(0.25, clay, { y: 0.30, sx: 1.15, sy: 0.82, sz: 1.0 }));     // 壶身
-    pot.add(mcyl(0.11, 0.15, 0.08, lid, { y: 0.57 }));                       // 壶盖
-    pot.add(msph(0.045, lid, { y: 0.63 }));                                  // 盖钮
-    pot.add(mcyl(0.038, 0.065, 0.34, clay, { x: 0.31, y: 0.4, rz: -0.95 })); // 壶嘴
-    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.03, 8, 14, Math.PI * 1.3), mat(clay, { rough: 0.85 }));
-    handle.position.set(-0.26, 0.36, 0);
-    handle.rotation.z = -0.4;
-    pot.add(handle);
-    pot.rotation.z = -0.42;             // 整体倾斜 = 正在倒
-    pot.position.set(-0.42, 0.26, 0);
-    g.add(pot);
-    // 杯子
-    g.add(mcyl(0.19, 0.15, 0.34, 0xe8dfc9, { x: 0.44, y: 0.17 }));
-    // 水柱：从壶嘴垂到杯口（竖直，不跟着壶倾斜）
-    g.add(mcyl(0.022, 0.016, 0.5, 0x8fb4c6, { x: 0.36, y: 0.44, transparent: true, opacity: 0.7 }));
-    return 1.35;
-  }
-  if (shape === 'break') {
-    for (let i = 0; i < 7; i++) {
-      const a = i * 1.1;
-      g.add(mbox(0.22, 0.06, 0.22, 0xe8dfc9, { x: Math.cos(a) * (0.3 + i * 0.12), y: 0.06, z: Math.sin(a) * (0.3 + i * 0.12), ry: a }));
-    }
-    return 0.9;
-  }
-  if (shape === 'melt') {
-    g.add(msph(0.42, 0xeef2f4, { y: 1.0 }));
-    g.add(msph(0.3, 0xeef2f4, { y: 1.5 }));
-    g.add(mcyl(0.5, 0.62, 0.18, 0xcfe0e8, { y: 0.1, transparent: true, opacity: 0.8 }));
-    return 1.8;
-  }
-  if (shape === 'climb') {
-    g.add(mbox(0.9, 2.4, 0.1, 0x7a5a3e, { y: 1.2 }));
-    for (let i = 0; i < 5; i++) g.add(mbox(0.7, 0.07, 0.07, 0x8a6b4a, { y: 0.4 + i * 0.5 }));
-    g.add(msph(0.2, 0xd8b08a, { x: 0.2, y: 1.5 }));
-    return 2.5;
-  }
-  // 通用动作：**动作碑**——一块斜插的石碑 + 一道动势弧线 + 动作痕迹。
-  // 故意不做成人形：两千多个动词若都长成人，走进去像一片复制人，反而记不住。
-  // 具体动词（pour / break / melt / climb…）另有专用造型，见 VERB_SCENES。
-  const h = s._h || 0;
-  const stone = [0xa9a294, 0x9a9384, 0xb3aa9a][h % 3];
-  // 主碑：略微倾斜
-  const tilt = 0.12 + (h % 5) * 0.05;
-  g.add(mbox(0.78, 1.7, 0.22, stone, { y: 0.95, rz: tilt }));
-  g.add(mbox(0.9, 0.16, 0.5, 0x8d8677, { y: 0.08 }));
-  // 碑面上的刻痕：条数、方向、颜色都随词变，别让两千块碑长得一模一样。
-  // 用「词性 + 词义首字」的哈希决定刻痕风格，视觉上能区分开。
-  const notchColor = [0xd9a24a, 0xc9714f, 0x8fa6b8, 0x9ab08a][h % 4];
-  const notchN = 2 + (h % 3);
-  for (let i = 0; i < notchN; i++) {
-    const a = ((h >> (i * 3)) % 11) * 0.28 + i * 0.55;
-    g.add(mbox(0.28 + (i % 2) * 0.12, 0.045, 0.03, notchColor, {
-      x: Math.cos(a) * 0.22, y: 0.9 + i * 0.24, z: 0.12, rz: Math.sin(a) * 0.55,
-      emissive: notchColor, emissiveIntensity: 0.35,
-    }));
-  }
-  // 顶部小饰件：让每块碑有个「认得出的头」
-  const capKind = (h >> 8) % 4;
-  if (capKind === 0) g.add(msph(0.11, notchColor, { y: 2.02, emissive: notchColor, emissiveIntensity: 0.5 }));
-  else if (capKind === 1) g.add(mbox(0.3, 0.06, 0.06, notchColor, { y: 2.02, ry: 0.6 }));
-  else if (capKind === 2) g.add(mcyl(0.14, 0.14, 0.05, notchColor, { y: 2.02 }));
-  // 动势弧线：方向与高度随词变
-  const curve = new THREE.Mesh(
-    new THREE.TorusGeometry(0.26 + (h % 3) * 0.05, 0.022, 6, 14, Math.PI * (0.7 + (h % 4) * 0.1)),
-    mat(0xd9a24a, { emissive: 0x6a4a10, emissiveIntensity: 0.5 })
-  );
-  curve.position.set((h % 2 ? 0.44 : -0.44), 1.5 + (h % 3) * 0.18, 0.1);
-  curve.rotation.z = -0.4 + (h % 5) * 0.16;
-  g.add(curve);
-  // 动作痕迹：脚下一小片痕迹
-  g.add(new THREE.Mesh(new THREE.CircleGeometry(0.5, 12), mat(0x8a7a5c, { transparent: true, opacity: 0.32 })).rotateX(-Math.PI / 2).translateY(0.02));
-  return 2.1;
-}
-
-/** 形容词：材质 / 对比 */
-function shapeMaterial(g, s, shape) {
-  if (shape === 'bright' || shape === 'dim') {
-    const lit = shape === 'bright';
-    g.add(mcyl(0.1, 0.14, 1.6, 0x5b4630, { y: 0.8 }));
-    g.add(msph(0.3, lit ? 0xfff2c0 : 0x8a7a55, { y: 1.75, emissive: lit ? 0xffd76a : 0x3a3018, emissiveIntensity: lit ? 1.6 : 0.4 }));
-    return 2.1;
-  }
-  if (shape === 'huge' || shape === 'tiny') {
-    const r = shape === 'huge' ? 1.15 : 0.18;
-    g.add(msph(r, 0xb5563c, { y: r + 0.05 }));
-    g.add(mcyl(0.03, 0.04, r * 1.2, 0x5b4630, { y: r * 2.1 }));
-    return r * 2.4;
-  }
-  // 通用性状：一块材质石
-  g.add(new THREE.Mesh(new THREE.IcosahedronGeometry(0.8, 1), mat(0x8b857a, { flat: true })).translateY(0.7));
-  return 1.6;
-}
-
-/** 介词：空间关系装置（两个参照物 + 主体） */
-function shapeRelation(g, s, layout) {
-  // 钟
-  g.add(mbox(0.7, 1.6, 0.5, 0x7a5a3e, { y: 0.8 }));
-  g.add(mcyl(0.32, 0.32, 0.06, 0xe8dfc9, { y: 1.3, rx: Math.PI / 2, z: 0.28 }));
-  const y = layout === 'under' || layout === 'below' ? 0.25 : layout === 'on' || layout === 'above' ? 2.2 : 1.3;
-  const x = layout === 'beside' ? 1.1 : layout === 'behind' ? 0 : 0;
-  const z = layout === 'behind' ? -0.7 : 0.9;
-  g.add(msph(0.26, 0x3f5a3e, { x, y, z, sz: 0.9 }));       // 鹦鹉
-  g.add(msph(0.12, 0x7a9a5a, { x: x + 0.22, y: y + 0.14, z }));
-  return 2.4;
-}
-
-/** 连词 / 功能词：发光连接器 */
-function shapeConnector(g, s) {
-  const m = mat(0xd9a24a, { emissive: 0xb8802a, emissiveIntensity: 0.9, metal: 0.4, rough: 0.4 });
-  g.add(mbox(1.7, 0.14, 0.14, 0xd9a24a, { y: 1.1, emissive: 0xb8802a, emissiveIntensity: 0.9, metal: 0.4 }));
-  const a = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 10), m); a.position.set(-0.85, 1.1, 0); g.add(a);
-  const b = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 10), m); b.position.set(0.85, 1.1, 0); g.add(b);
-  return 1.5;
-}
-
-/** 抽象词：隐喻塔（一根短柱 + 顶上的发光球，等学习者自己挂联想图）。
- *  第一版做到 3.7m 高、1891 根挤在一条街上，看上去像一片巨型蘑菇林，把天际线全挡住了。
- *  现在压到 1.9m 左右，并按词哈希在四种塔形之间变体，让它们像「一排小灯」而不是「一片巨塔」。 */
-function shapeAbstract(g, s) {
-  const h = s._h || 0;
-  const variant = h % 4;
-  const stone = [0xb9a98f, 0xa89e8c, 0xc4b9a5, 0x9a9384][h % 4];
-  const glow = [0xfff2c0, 0xffe0a8, 0xd8e8ff, 0xffd0c0][(h >> 3) % 4];
-  g.add(mcyl(0.34, 0.5, 0.28, 0x8d8677, { y: 0.14, seg: 8, flat: true }));
-  if (variant === 0) {
-    // 细柱 + 顶球
-    g.add(mcyl(0.14, 0.2, 1.25, stone, { y: 0.85, seg: 8 }));
-    g.add(msph(0.2, glow, { y: 1.62, emissive: glow, emissiveIntensity: 0.9 }));
-    return 1.9;
-  }
-  if (variant === 1) {
-    // 粗短柱 + 顶球（敦实）
-    g.add(mcyl(0.24, 0.3, 0.95, stone, { y: 0.7, seg: 8 }));
-    g.add(msph(0.26, glow, { y: 1.3, emissive: glow, emissiveIntensity: 0.9 }));
-    return 1.6;
-  }
-  if (variant === 2) {
-    // 三棱小塔
-    g.add(mcone(0.32, 1.35, stone, { y: 0.9, seg: 3 }));
-    g.add(msph(0.17, glow, { y: 1.62, emissive: glow, emissiveIntensity: 0.9 }));
-    return 1.85;
-  }
-  // 双柱门（像一座小拱）
-  for (const dx of [-0.22, 0.22]) g.add(mcyl(0.09, 0.11, 1.15, stone, { x: dx, y: 0.78, seg: 6 }));
-  g.add(mbox(0.62, 0.1, 0.14, stone, { y: 1.38 }));
-  g.add(msph(0.16, glow, { y: 1.55, emissive: glow, emissiveIntensity: 0.9 }));
-  return 1.8;
-}
-
-/** 石碑（兜底）。碑林里有 2000+ 个概念词，若全用同一块灰石板，
- *  走进去就是一片一模一样的墓碑——这正是「丑陋」的来源。
- *  按词的哈希在 5 种碑形之间变体，并改变高度、宽度、石材颜色与刻痕。 */
-function shapeStele(g, s) {
-  const h = s._h || 0;
-  const variant = h % 5;
-  const stone = [0xa9a294, 0x9a9384, 0xb3aa9a, 0x8f8878, 0xbdb4a2][h % 5];
-  const baseY = 0.09;
-  g.add(mbox(0.86 + (h % 3) * 0.12, 0.16, 0.56, 0x8d8677, { y: baseY }));
-
-  if (variant === 0) {
-    // 方碑（略高）
-    const hh = 1.45 + (h % 7) * 0.09;
-    g.add(mbox(0.62, hh, 0.22, stone, { y: baseY + hh / 2 + 0.08 }));
-    g.add(mbox(0.68, 0.1, 0.26, stone, { y: baseY + hh + 0.13 }));
-    return baseY + hh + 0.2;
-  }
-  if (variant === 1) {
-    // 圆头碑
-    const hh = 1.5;
-    g.add(mbox(0.58, hh, 0.22, stone, { y: baseY + hh / 2 + 0.08 }));
-    g.add(mcyl(0.29, 0.29, 0.22, stone, { y: baseY + hh + 0.08, rx: Math.PI / 2 }));
-    return baseY + hh + 0.38;
-  }
-  if (variant === 2) {
-    // 尖顶碑（像一支石笔）
-    const hh = 1.7;
-    g.add(mbox(0.5, hh, 0.2, stone, { y: baseY + hh / 2 + 0.08 }));
-    g.add(mcone(0.34, 0.5, stone, { y: baseY + hh + 0.32, seg: 4 }));
-    return baseY + hh + 0.6;
-  }
-  if (variant === 3) {
-    // 叠石（三块石头摞起来，最矮最敦实）
-    const s1 = 0.52 + (h % 4) * 0.05;
-    g.add(new THREE.Mesh(new THREE.IcosahedronGeometry(s1, 0), mat(stone, { flat: true })).translateY(baseY + s1 * 0.7));
-    g.add(new THREE.Mesh(new THREE.IcosahedronGeometry(s1 * 0.72, 0), mat(stone, { flat: true })).translateY(baseY + s1 * 1.7).translateX(0.1));
-    g.add(new THREE.Mesh(new THREE.IcosahedronGeometry(s1 * 0.5, 0), mat(stone, { flat: true })).translateY(baseY + s1 * 2.4).translateX(-0.08));
-    return baseY + s1 * 3;
-  }
-  // 残碑（断了一半，斜插在地里）
-  const hh = 0.95 + (h % 5) * 0.08;
-  g.add(mbox(0.6, hh, 0.22, stone, { y: baseY + hh / 2, rz: 0.08 + (h % 4) * 0.03 }));
-  g.add(mbox(0.42, 0.16, 0.19, stone, { x: 0.22, y: baseY + hh * 0.55, rz: -0.22, z: 0.02 }));
-  return baseY + hh + 0.2;
-}
+/* ============================ 物件造型 ============================ */
+/* 造型本体在 shapes.js（抽象 30 / 形容词 44 / 动词 80 / 实体 11 类）。
+ * 这里只负责三件事：按规格书造、挂词牌、按记忆强度分级可见。 */
 
 /**
- * 造一件物件：按 spec.type / spec.shape 分流。
- * @returns {{group: THREE.Group, height: number}}
+ * 造一件物件：由 shapes.js 烘焙成一个 Mesh（1 次 draw call），
+ * 再挂词牌、联想旗、接触阴影。
+ * @returns {{group: THREE.Group, height: number, label: THREE.Sprite}}
  */
 function buildEntity(item) {
+  const built = buildShape(item);
   const g = new THREE.Group();
-  const spec = item.spec || {};
-  const type = spec.type || 'plaque';
-  const shape = spec.shape || 'stele';
-  // 词的确定性哈希：让同类物件也各有姿态，不长得一模一样
-  let hh = 2166136261 >>> 0;
-  for (let i = 0; i < item.word.length; i++) { hh ^= item.word.charCodeAt(i); hh = Math.imul(hh, 16777619) >>> 0; }
-  spec._h = hh;
-  let height = 2;
+  g.add(built.mesh);
 
-  if (type === 'entity') {
-    switch (shape) {
-      case 'animal': height = shapeAnimal(g, spec); break;
-      case 'plant': height = shapePlant(g, spec); break;
-      case 'food': height = shapeFood(g, spec); break;
-      case 'building': height = shapeBuilding(g, spec); break;
-      case 'tool': height = shapeTool(g, spec); break;
-      case 'vehicle': height = shapeVehicle(g, spec); break;
-      case 'person': height = shapePerson(g, spec); break;
-      case 'body': height = shapeBody(g, spec); break;
-      case 'nature': height = shapeNature(g, spec); break;
-      case 'place': height = shapePlace(g, spec); break;
-      default: height = shapeStele(g); break;
-    }
-  } else if (type === 'animation') {
-    height = shapeAction(g, spec, shape);
-  } else if (type === 'material') {
-    height = shapeMaterial(g, spec, shape);
-  } else if (type === 'relation') {
-    height = shapeRelation(g, spec, shape);
-  } else if (type === 'connector') {
-    height = shapeConnector(g, spec);
-  } else if (type === 'billboard') {
-    height = shapeAbstract(g, spec);
-  } else {
-    height = shapeStele(g, spec);
-  }
+  // 接触阴影：让物件「站在」地上，而不是飘着。不做实时阴影贴图——上千件物件扛不住。
+  g.add(contactShadow(Math.max(0.34, built.footprint * 1.25), 0.3));
 
-  // 词牌：立在物件上方，永远面向镜头；物件本身就是这个词
+  // 词牌：立在物件上方，永远面向镜头
   const label = makeWordLabel(item.word, item.tier);
-  label.position.set(0, height + 0.42, 0);
+  label.position.set(0, built.height + 0.5, 0);
   g.add(label);
 
-  // 已写联想的：在物件旁插一面小旗，表示这里被「点亮」过
-  if (S.annotated.has(item.word)) {
-    g.add(mcyl(0.035, 0.04, height * 0.7, 0xa34a32, { x: 0.8, y: height * 0.35 }));
-    g.add(mbox(0.5, 0.32, 0.03, 0xa34a32, { x: 1.05, y: height * 0.66, ry: 0.1 }));
-  }
+  // 已写联想的：在物件旁插一面小旗
+  if (S.annotated.has(item.word)) addFlag(g, built.height);
 
-  // 物件按自身尺寸留出间距，避免叠在一起
   g.position.set(item.x, groundY(item.x, item.z), item.z);
   g.rotation.y = item.rot || 0;
   const sc = item.scale || 1;
   g.scale.setScalar(sc);
-  return { group: g, height: height * sc, label };
+  g.userData.word = item.word;
+  const height = built.height * sc;
+  return { group: g, height, label };
 }
 
-/** 词牌贴图：单词 + 音标/首义，按 tier 上色 */
+/** 联想旗：一根细杆 + 一面布。写联想后立刻插上（refreshAnnotatedFlag 用） */
+function addFlag(g, h) {
+  const b = new Buf(160);
+  const poleH = Math.max(0.9, h * 0.72);
+  cyl(b, 0.028, 0.036, poleH, C.woodDark, { x: 0.78, y: poleH / 2, seg: 5 });
+  sph(b, 0.05, C.gold, { x: 0.78, y: poleH + 0.03, seg: 6 });
+  panel(b, 0.52, 0.34, C.clothRed, { x: 1.05, y: poleH * 0.82, z: 0.02, ry: 0.16 });
+  const mesh = finish(b, { rough: 0.9 });
+  mesh.userData.flag = true;
+  g.add(mesh);
+}
+
+/** 词牌贴图：单词 + 记忆强度着色。
+ *  v5.1 用深色圆角块，一屏挂十几个就是「一块块黑牌子压在物件上」；
+ *  v5.2 改成羊皮纸小牌（纸底 + 细描边 + 朱红点），物件本身才是主角。 */
 function makeWordLabel(word, tier) {
   const cv = document.createElement('canvas');
   const g = cv.getContext('2d');
-  const fs = 52;
-  g.font = `bold ${fs}px Georgia, "Songti SC", serif`;
+  const fs = 54;
+  g.font = 'bold ' + fs + 'px Georgia, "Songti SC", serif';
   const tw = Math.ceil(g.measureText(word).width);
-  cv.width = Math.max(128, tw + 44);
-  cv.height = 86;
+  const w = Math.max(150, tw + 64);
+  const h = 96;
+  cv.width = w; cv.height = h;
   const gg = cv.getContext('2d');
-  const color = tier === 'L3' || tier === 'L4' ? 'rgba(163,74,50,0.9)' : 'rgba(40,36,30,0.78)';
-  gg.fillStyle = color;
-  const r = 22;
+  const hot = tier === 'L3' || tier === 'L4';
+  const paper = hot ? '#f6e2c8' : '#f2ead8';
+  const ink = hot ? '#7d2f1e' : '#332c22';
   gg.beginPath();
-  if (gg.roundRect) gg.roundRect(0, 0, cv.width, cv.height, r); else gg.rect(0, 0, cv.width, cv.height);
+  if (gg.roundRect) gg.roundRect(2, 2, w - 4, h - 4, 10); else gg.rect(2, 2, w - 4, h - 4);
+  gg.fillStyle = paper; gg.fill();
+  gg.lineWidth = 3;
+  gg.strokeStyle = hot ? 'rgba(125,47,30,0.9)' : 'rgba(90,74,52,0.75)';
+  gg.stroke();
+  // 左端朱红小点：记忆强度越高越红，远处一眼能看出「这个词我该多看一眼」
+  gg.beginPath();
+  gg.arc(22, h / 2, 7, 0, Math.PI * 2);
+  gg.fillStyle = hot ? '#a3402c' : '#8a6b48';
   gg.fill();
-  gg.font = `bold ${fs}px Georgia, "Songti SC", serif`;
-  gg.fillStyle = '#fff6ea';
+  gg.font = 'bold ' + fs + 'px Georgia, "Songti SC", serif';
+  gg.fillStyle = ink;
   gg.textAlign = 'center';
   gg.textBaseline = 'middle';
-  gg.fillText(word, cv.width / 2, cv.height / 2 + 2);
+  gg.fillText(word, w / 2 + 8, h / 2 + 2);
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
-  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true }));
-  // 词牌不能压过物件本身：按屏幕尺寸固定，不随物件缩放放大
-  const w = cv.width / 86 * 0.42;
-  sp.scale.set(w, 0.42, 1);
+  tex.anisotropy = 4;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: tex, transparent: true, depthTest: true, depthWrite: false,
+    // 关掉尺寸衰减：牌子按**屏幕像素**恒定大小，走到跟前不会糊一屏、
+    // 走远了也不会缩成一个点（旧版固定世界尺寸，近处必然占半个屏幕）。
+    sizeAttenuation: false,
+  }));
+  // sizeAttenuation:false 时 scale 的单位是 NDC（-1..1 对应整个视口）
+  const hNdc = 0.038;                       // 屏幕高度的约 3.8%
+  sp.scale.set((w / h) * hNdc, hNdc, 1);
   sp.userData.isLabel = true;
   return sp;
 }
-
-/* ============================ 地形散布（树/石/草，纯装饰） ============================ */
-function rand(seed) {
-  let s = seed >>> 0;
-  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
-}
-/** 每个街区铺一块地面底座：颜色略有差别，让「一片一片」看得出来，而不是所有物件混成一片。 */
-function buildDistrictPads() {
-  const palette = [0x6f7f52, 0x77805a, 0x6a7a52, 0x7d8260, 0x6e7a58, 0x748055];
-  S.zones.forEach((z, i) => {
-    const geo = new THREE.CircleGeometry(z.r + 3, 40);
-    const m = new THREE.Mesh(geo, mat(palette[i % palette.length], { rough: 1 }));
-    m.rotation.x = -Math.PI / 2;
-    m.position.set(z.x, groundY(z.x, z.z) + 0.04, z.z);
-    m.renderOrder = -1;
-    scene.add(m);
-  });
-}
-
-function scatterTerrain() {
-  const rnd = rand(20261129);
-  const rockMat = mat(0x8b857a, { flat: true });
-  for (let i = 0; i < 520; i++) {
-    const x = (rnd() * 2 - 1) * 280;
-    const z = (rnd() * 2 - 1) * 280;
-    if (S.items.some(it => Math.hypot(it.x - x, it.z - z) < 4)) continue;
-    if (S.zones.some(zz => Math.hypot(zz.x - x, zz.z - z) < 3)) continue;
-    const r = 0.4 + rnd() * 1.4;
-    const m = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 0), rockMat);
-    m.position.set(x, groundY(x, z) + r * 0.3, z);
-    m.rotation.set(rnd() * 3, rnd() * 3, rnd() * 3);
-    m.scale.set(1, 0.6 + rnd() * 0.5, 1);
-    scene.add(m);
-  }
-  const tuft = new THREE.ConeGeometry(0.1, 0.6, 4);
-  const gm = mat(0x7d8f56, { flat: true });
-  const N = 4000;
-  const inst = new THREE.InstancedMesh(tuft, gm, N);
-  const d = new THREE.Object3D();
-  let n = 0;
-  for (let i = 0; i < N * 2 && n < N; i++) {
-    const x = (rnd() * 2 - 1) * 270;
-    const z = (rnd() * 2 - 1) * 270;
-    d.position.set(x, groundY(x, z) + 0.22, z);
-    d.rotation.y = rnd() * Math.PI;
-    d.scale.setScalar(0.6 + rnd() * 0.9);
-    d.updateMatrix();
-    inst.setMatrixAt(n++, d.matrix);
-  }
-  inst.count = n;
-  inst.instanceMatrix.needsUpdate = true;
-  scene.add(inst);
-}
-
 /* ============================ 数据 ============================ */
 async function api(path, opts) {
   const res = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin' }, opts || {}));
@@ -727,7 +301,9 @@ function spawnEntity(item) {
   entities.push(rec);
 }
 
-/** 按视距剔除 + 按需拉街区 */
+/** 按视距剔除 + 按需拉街区。
+ *  物件几何已合并成单 Mesh，视距可以放宽到 92m（v5.1 是 46m）——视野里物件多了，
+ *  才像「一片世界」而不是「十几件东西围着你」。 */
 function streamWorld() {
   const cx = S.cam.x, cz = S.cam.z;
   // 1) 哪些街区该拉
@@ -735,20 +311,22 @@ function streamWorld() {
     const d = Math.hypot(z.x - cx, z.z - cz);
     if (d < SHARD_DIST + z.r && !S.loadedZones.has(z.name)) loadZone(z.name);
   }
-  // 2) 视距剔除，同时挑出「最近的 N 个物件」给它们挂词牌
+  // 2) 视距剔除 + 词牌预算
   const near = [];
   for (const e of entities) {
-    const d = Math.hypot(e.item.x - cx, e.item.z - cz);
+    const dx = e.item.x - cx, dz = e.item.z - cz;
+    const d = Math.sqrt(dx * dx + dz * dz);
+    e.dist = d;
     const visible = d < VIEW_DIST;
     if (e.group.visible !== visible) e.group.visible = visible;
-    if (visible && d < 26) near.push({ e, d });
+    if (visible && d < LABEL_DIST) near.push(e);
   }
-  near.sort((a, b) => a.d - b.d);
-  S.labelBudget = new Set(near.slice(0, 10).map(x => x.e.word));
+  // 词牌只挂最近的 12 件：远处那一片牌子既看不清又糊成一堵墙
+  near.sort((a, b) => a.dist - b.dist);
+  S.labelBudget = new Set(near.slice(0, 12).map(x => x.word));
   for (const e of entities) {
     if (!e.label) continue;
-    const d = Math.hypot(e.item.x - cx, e.item.z - cz);
-    const want = videoLabelShouldShow(e, d);
+    const want = videoLabelShouldShow(e, e.dist);
     if (e.label.visible !== want) e.label.visible = want;
   }
 }
@@ -757,10 +335,9 @@ function streamWorld() {
  *  靠近谁，才看见谁的名字——这也更接近「走到物件前认词」的用法。 */
 function videoLabelShouldShow(e, d) {
   if (S.labelsMode === 'none') return false;
-  if (d > 26) return false;
+  if (d > LABEL_DIST) return false;
   return S.labelBudget && S.labelBudget.has(e.word);
 }
-
 function updateHud() {
   const st = S.stats || { words: 0, zones: 0, annotated: 0, due: 0 };
   $('hudCount').textContent = `${st.annotated} / ${st.words} 词已写联想`;
@@ -791,7 +368,9 @@ function forwardDir() {
   return { x: -Math.sin(S.cam.yaw), z: -Math.cos(S.cam.yaw) };
 }
 
-function stepMove(dt) {
+function stepMove(moveDt, dt) {
+  // moveDt = 真实经过时间（积分位移）；dt = 封顶后的小步长（用于插值/平滑）
+  dt = dt === undefined ? moveDt : dt;
   if (S.tween) {
     const t = clamp((performance.now() - S.tween.t0) / S.tween.dur, 0, 1);
     const k = smooth(t);
@@ -810,7 +389,7 @@ function stepMove(dt) {
     const dist = Math.hypot(dx, dz);
     if (dist < 0.2) S.walkTarget = null;
     else {
-      const v = Math.min(SPEED * dt, dist);
+      const v = Math.min(SPEED * moveDt, dist);
       S.cam.x += (dx / dist) * v;
       S.cam.z += (dz / dist) * v;
       S.cam.yaw = Math.atan2(-dx, -dz);
@@ -826,7 +405,7 @@ function stepMove(dt) {
     if (k.has('d')) { mx += r.x; mz += r.z; }
     const len = Math.hypot(mx, mz);
     if (len > 0) {
-      const sp = SPEED * (S.running ? RUN_MULT : 1) * dt;
+      const sp = SPEED * (S.running ? RUN_MULT : 1) * moveDt;
       S.cam.x += (mx / len) * sp;
       S.cam.z += (mz / len) * sp;
     }
@@ -997,14 +576,15 @@ async function saveMnemonic() {
   }
 }
 
-/** 写完联想后，物件旁那面小旗要立刻出现 / 消失 */
+/** 写完联想后，物件旁那面小旗要立刻出现 / 消失。
+ *  v5.1 只处理了「移除」，插旗得刷新页面才看得见——写了联想却没反馈，用户会以为没生效。 */
 function refreshAnnotatedFlag(word) {
   const rec = S.meshes.get(word);
   if (!rec) return;
   const has = S.annotated.has(word);
-  if (!has && rec.item) {
-    rec.group.children.filter(c => c.userData.flag).forEach(c => rec.group.remove(c));
-  }
+  const existing = rec.group.children.filter(c => c.userData.flag);
+  if (has && !existing.length) addFlag(rec.group, rec.height);
+  else if (!has && existing.length) existing.forEach(c => rec.group.remove(c));
 }
 
 async function generateCandidates() {
@@ -1439,12 +1019,23 @@ async function requestLock() {
 
 /* ============================ 主循环 ============================ */
 function tick() {
-  // 不用 Math.min 硬压 dt：headless / 掉帧时 dt 被削到 50ms 会让走速变成 1/4，
-  // 实测走了 4 秒只前进 6.7m（应为 18m）。这里只防「切后台回来一帧跳很远」。
-  const dt = Math.min(clock.getDelta(), 0.25);
-  stepMove(dt);
+  // 移动按**真实经过时间**积分：低帧率时每帧 dt 变大、步长同比变大，
+  // 总位移仍等于 SPEED×秒数。旧版靠每帧固定 dt 累加，headless 15fps 下
+  // 按 W 4 秒只走 6m（应为 19m），门禁因此判「走不开」。
+  // 上限 0.25 只防「切后台回来一帧跳很远」。
+  const rawDt = clock.getDelta();
+  // 移动用 rawDt（最多 1s，仅防切后台跳远）；渲染/插值用封顶 0.25 的 dt。
+  // 实测 headless 约 1.5fps：rawDt≈0.6s，若两者共用 0.25 上限，
+  // 按 W 4 秒只走 6m（应为 19m）——「走不开」就是这么来的。
+  const dt = Math.min(rawDt, 0.25);
+  stepMove(Math.min(rawDt, 1.0), dt);
   applyCamera();
   streamWorld();
+  // 地标按视距按需补建（几何大，走进一片再建一片）
+  if (S.landmarkZones.size < S.zones.length) buildNearbyLandmarks();
+  // 云在天上慢慢飘；水面起伏靠一张极低频的位移（省掉反射开销）
+  if (sky) sky.tick(dt);
+  if (waterMesh) waterMesh.position.y = WATER_LEVEL + Math.sin(clock.elapsedTime * 0.55) * 0.045;
   // 浮雕面板永远正面朝人
   for (const p of S.imagePanels) {
     if (p.group && p.group.parent) p.group.rotation.y = Math.atan2(S.cam.x - p.group.getWorldPosition(new THREE.Vector3()).x, S.cam.z - p.group.getWorldPosition(new THREE.Vector3()).z);
@@ -1461,7 +1052,7 @@ function tick() {
     let best = null, bd = Infinity;
     for (const e of entities) {
       if (!e.group.visible) continue;
-      const d = Math.hypot(e.item.x - S.cam.x, e.item.z - S.cam.z);
+      const d = e.dist === undefined ? Math.hypot(e.item.x - S.cam.x, e.item.z - S.cam.z) : e.dist;
       if (d < bd) { bd = d; best = e; }
     }
     S.nearest = best ? { word: best.word, d: bd, zone: best.item.zone } : null;
@@ -1469,9 +1060,12 @@ function tick() {
     if (best && $('hudRoom').textContent !== best.item.zone) $('hudRoom').textContent = best.item.zone;
   }
 
+  frameCount++;
   renderer.render(scene, camera);
   requestAnimationFrame(tick);
 }
+
+let frameCount = 0;
 
 /* ============================ 启动 ============================ */
 async function boot() {
@@ -1479,19 +1073,32 @@ async function boot() {
     initThree();
     bindInput();
     await loadState();
-    terrainMesh = buildTerrain();
-    buildSky();
-    buildDistrictPads();
-    scatterTerrain();
-    // 出生点：山野附近，先拉这一片
-    S.cam.x = 4; S.cam.z = 10;
+
+    // 世界基础：天空、光、地形、远山、道路、街区底座与散布
+    sky = buildSky(scene);
+    terrainMesh = buildTerrain(scene, groundY, S.zones, { waterLevel: WATER_LEVEL });
+    waterMesh = terrainMesh.water;
+    buildFarHills(scene, groundY);
+    buildRoads(scene, S.zones, groundY);
+    decor = scatterDecor(scene, groundY, S.zones, nearAnyItem);
+
+    // 出生点：正对世界中心，一条路从脚下延伸出去
+    S.cam.x = 6; S.cam.z = 96;   // 站在世界南侧的坡上：一眼能看到远山、道路与整片街区
     S.cam.y = groundY(S.cam.x, S.cam.z);
-    S.cam.yaw = Math.PI * 0.85;
-    S.cam.pitch = -0.02;
+    S.cam.yaw = Math.PI;         // 朝 -z（世界中心在南边视线里）
+    S.cam.pitch = -0.03;
+    // 门柱放在出生点**背后**（z 更大是南），人朝 -z 看世界，抬头不会撞到一根横梁
+    buildGate(scene, groundY, 4, S.cam.z + 7, 0);
     applyCamera();
+
+    // 街区地标：先只建近处的，走远了再补——地标几何比物件大，不能一次全建
+    buildNearbyLandmarks();
+
     await loadZone(S.zones[0] ? S.zones[0].name : '山野');
     // 附近几片一起预载
-    const near = [...S.zones].sort((a, b) => Math.hypot(a.x - S.cam.x, a.z - S.cam.z) - Math.hypot(b.x - S.cam.x, b.z - S.cam.z)).slice(0, 4);
+    const near = [...S.zones]
+      .sort((a, b) => Math.hypot(a.x - S.cam.x, a.z - S.cam.z) - Math.hypot(b.x - S.cam.x, b.z - S.cam.z))
+      .slice(0, 6);
     for (const z of near) loadZone(z.name);
 
     S.canLock = hasSecureContext();
@@ -1519,6 +1126,61 @@ async function boot() {
   }
 }
 
+/** 判断一个坐标附近有没有物件（散布装饰要避开它们） */
+function nearAnyItem(x, z, r) {
+  const r2 = r * r;
+  for (const e of entities) {
+    const dx = e.item.x - x, dz = e.item.z - z;
+    if (dx * dx + dz * dz < r2) return true;
+  }
+  return false;
+}
+
+/** 只给「走进视距」的街区立地标：地标几何比物件大一个量级，一次全建会卡首屏 */
+const landmarkPending = new Set();
+function buildNearbyLandmarks() {
+  for (const z of S.zones) {
+    if (S.landmarkZones.has(z.name) || landmarkPending.has(z.name)) continue;
+    const d = Math.hypot(z.x - S.cam.x, z.z - S.cam.z);
+    if (d > LANDMARK_DIST + z.r) continue;
+    landmarkPending.add(z.name);
+    // 放到下一个宏任务里，避免一帧内建太多
+    setTimeout(() => {
+      let ok = false;
+      try {
+        const lm = buildLandmark(landmarkGroup, z, groundY);
+        if (lm) {
+          lm.zone = z.name;
+          lm.mesh.position.y = groundY(lm.x, lm.z);
+          landmarks.push(lm);
+          pushItemsAwayFrom(lm);
+          ok = true;
+        }
+      } catch (err) {
+        console.warn('landmark failed', z.name, err.message);
+      } finally {
+        // 成功才记「已建」；失败（造型函数缺件）必须能被下一帧重试，
+        // 否则一次异常就把这个街区永久标成完成——和 v5.1 那个 loadZone 的坑一模一样。
+        if (ok) S.landmarkZones.add(z.name);
+        landmarkPending.delete(z.name);
+      }
+    }, 0);
+  }
+}
+
+/** 地标脚下清空：把落在它半径内的物件沿径向推开，避免「钟楼里埋着一只桶」 */
+function pushItemsAwayFrom(lm) {
+  if (!lm || !lm.radius) return;
+  for (const e of entities) {
+    const dx = e.item.x - lm.x, dz = e.item.z - lm.z;
+    const d = Math.hypot(dx, dz);
+    if (d > lm.radius || d < 0.01) continue;
+    const push = (lm.radius - d) + 0.6;
+    e.item.x += (dx / d) * push;
+    e.item.z += (dz / d) * push;
+    e.group.position.set(e.item.x, groundY(e.item.x, e.item.z), e.item.z);
+  }
+}
 function toastLine(msg) {
   const el = $('toast');
   if (!el) return;
@@ -1604,6 +1266,45 @@ boot();
 /* 只读调试探针 */
 window.__palaceProbe = {
   ready: () => S.booted && !!terrainMesh && $('boot').hidden === true,
+  /* 造型自检：这件物件的几何指纹（顶点数 + 包围盒），用来证明「斧不是桶」。
+   * 门禁直接比较不同 kind 的指纹，而不是读源码字符串。 */
+  shapeFingerprint: (word) => {
+    const rec = S.meshes.get(word);
+    if (!rec) return null;
+    const mesh = rec.group.children.find(c => c.isMesh && !c.userData.flag);
+    if (!mesh) return null;
+    const geo = mesh.geometry;
+    const pos = geo.attributes.position;
+    geo.computeBoundingBox();
+    const bb = geo.boundingBox;
+    return {
+      word,
+      verts: pos.count,
+      size: [+(bb.max.x - bb.min.x).toFixed(3), +(bb.max.y - bb.min.y).toFixed(3), +(bb.max.z - bb.min.z).toFixed(3)],
+      height: +(rec.height || 0).toFixed(3),
+    };
+  },
+  /* 词牌的尺寸策略：尺寸衰减必须关掉，且 scale 要落在屏幕量级（< 0.2 NDC） */
+  labelStyle: () => {
+    for (const e of entities) {
+      if (!e.label) continue;
+      const m = e.label.material;
+      return { sizeAttenuation: !!m.sizeAttenuation, scale: [+e.label.scale.x.toFixed(4), +e.label.scale.y.toFixed(4)] };
+    }
+    return null;
+  },
+  /* 地形起伏：在**整个可达世界**采样（不是写死的 5 个点——那 5 个点可能在街区压平区里） */
+  terrainRelief: () => {
+    let min = Infinity, max = -Infinity;
+    for (let x = -200; x <= 200; x += 13) {
+      for (let z = -200; z <= 200; z += 13) {
+        const y = groundY(x, z);
+        if (y < min) min = y;
+        if (y > max) max = y;
+      }
+    }
+    return +(max - min).toFixed(2);
+  },
   cam: () => ({ x: S.cam.x, z: S.cam.z, y: S.cam.y, yaw: S.cam.yaw, pitch: S.cam.pitch }),
   stats: () => S.stats,
   zones: () => S.zones.map(z => ({ name: z.name, cluster: z.cluster, count: z.count, x: z.x, z: z.z })),
@@ -1640,4 +1341,79 @@ window.__palaceProbe = {
     const rec = S.meshes.get(word);
     return rec ? { word, spec: rec.item.spec, pos: rec.item.pos, zone: rec.item.zone, gloss: rec.item.gloss } : null;
   },
+  /* —— v5.2 世界观感探针：门禁直接读这些数字，不靠截图「看着不一样」 —— */
+  landmarks: () => landmarks.map(l => ({ zone: l.zone, x: l.x, z: l.z, h: l.height })),
+  landmarkCount: () => landmarks.length,
+  decor: () => (decor ? { tufts: decor.tufts.count, rocks: decor.rocks.count, trees: decor.trunks.count, pads: decor.pads.length } : null),
+  // 每个物件是不是真的合并成 1 个 Mesh（旧版每件 10~20 个 Mesh）
+  meshPerEntity: () => {
+    let max = 0, sum = 0;
+    for (const e of entities) {
+      const n = e.group.children.filter(c => c.isMesh && !c.userData.flag).length;
+      sum += n;
+      if (n > max) max = n;
+    }
+    return { max, avg: entities.length ? +(sum / entities.length).toFixed(2) : 0 };
+  },
+  // 渲染开销：draw call / 三角形 / 帧数
+  perf: () => ({
+    calls: renderer.info.render.calls,
+    triangles: renderer.info.render.triangles,
+    geometries: renderer.info.memory.geometries,
+    textures: renderer.info.memory.textures,
+    frames: frameCount,
+    exposure: renderer.toneMappingExposure,
+    toneMapping: renderer.toneMapping === THREE.ACESFilmicToneMapping,
+  }),
+  // 光照与天空是否真的建立了（不是「有光就算」）
+  sceneParts: () => ({
+    sky: !!sky, lights: !!lights, water: !!waterMesh, landmarkGroup: !!landmarkGroup,
+    ocean: !!waterMesh, pads: decor ? decor.pads.length : 0,
+  }),
+  // 只读调试：摆相机（取景台与门禁的截图用，不参与游戏逻辑）
+  setCam: (o) => {
+    if (!o) return;
+    if (typeof o.x === 'number') S.cam.x = o.x;
+    if (typeof o.z === 'number') S.cam.z = o.z;
+    if (typeof o.yaw === 'number') S.cam.yaw = o.yaw;
+    if (typeof o.pitch === 'number') S.cam.pitch = o.pitch;
+    S.cam.y = groundY(S.cam.x, S.cam.z);
+    S.walkTarget = null; S.tween = null;
+    applyCamera();
+  },
+};
+
+/* 色调映射调试钩子（取景台用来扫参数；不参与游戏逻辑，也不改状态） */
+window.__palaceThree = THREE;
+window.__palaceTone = (mode, exposure) => {
+  const map = {
+    ACES: THREE.ACESFilmicToneMapping,
+    AgX: THREE.AgXToneMapping,
+    Linear: THREE.LinearToneMapping,
+    Reinhard: THREE.ReinhardToneMapping,
+  };
+  if (map[mode] !== undefined) renderer.toneMapping = map[mode];
+  if (typeof exposure === 'number') renderer.toneMappingExposure = exposure;
+};
+
+/* 可见性诊断：距离分桶 + 视锥判定。用来解释「已载 900 件但画面只看到 40 件」。 */
+window.__palaceDistances = () => {
+  const cx = S.cam.x, cz = S.cam.z;
+  const buckets = [0, 10, 20, 30, 45, 60, 92, 140, 220, Infinity];
+  const hist = new Array(buckets.length - 1).fill(0);
+  let inFrustum = 0;
+  const frustum = new THREE.Frustum();
+  const m = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  frustum.setFromProjectionMatrix(m);
+  const v = new THREE.Vector3();
+  for (const e of entities) {
+    const d = Math.hypot(e.item.x - cx, e.item.z - cz);
+    for (let i = 0; i < buckets.length - 1; i++) {
+      if (d >= buckets[i] && d < buckets[i + 1]) { hist[i]++; break; }
+    }
+    if (!e.group.visible) continue;
+    v.set(e.item.x, e.group.position.y + e.height * 0.5, e.item.z);
+    if (frustum.containsPoint(v)) inFrustum++;
+  }
+  return { buckets: buckets.slice(0, -1), hist, inFrustum, viewDist: VIEW_DIST, labelDist: LABEL_DIST };
 };

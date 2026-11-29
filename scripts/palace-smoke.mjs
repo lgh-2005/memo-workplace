@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * v5.1.0：单词记忆宫殿（物件就是单词）隔离回归。
+ * v5.2.0：单词记忆宫殿（物件就是单词 + 开放世界观感）隔离回归。
  *
  * 用户明确要的是：「一个开放世界，里面装着我会学到的单词（考研 + 六级），
  * 里面存在的物体都对应着能有联想的单词」。所以这一版的核心契约不是「有个 3D 页面」，
@@ -82,9 +82,17 @@ T('v5.1.0 世界里没有「编号」概念：不生成数字贴图，也没有 
   !/buildMarkers|S\.slots|slotId/.test(palaceJs));
 T('v5.1.0 每个物件挂的是「单词牌」，不是编号牌',
   /makeWordLabel\(item\.word/.test(palaceJs) && /fillText\(word,/.test(palaceJs));
-T('v5.1.0 物件造型按 spec.type 分流（名词/动词/形容词/介词/连词各不相同）',
-  ['entity', 'animation', 'material', 'relation', 'connector', 'billboard']
-    .every(t => new RegExp(`type === '${t}'`).test(palaceJs)));
+// v5.2.0：造型分派从「一堆 if 字符串比较」搬到了 shapes.js 的 entityOf() / 各造型表。
+// 断言必须跟着行为走：六类都要有自己的造型入口，且实体的 kind 分派真的存在。
+const shapesJs = await readFile(join(root, 'public', 'palace', 'shapes.js'), 'utf8');
+T('v5.2.0 物件造型按六类分流（名词/动词/形容词/介词/连词/抽象各有造型入口）',
+  // ENTITY 在 v5.2 里从「一张常量表」拆成了 entityOf + 每种 shape 一个造型函数，
+  // 所以这里查的是六类各自的入口，而不是某个常量名（否则就是在测旧代码的形状）。
+  /const MATERIAL = \{/.test(shapesJs) && /const V = \{/.test(shapesJs) &&
+  /const RELATION = \{/.test(shapesJs) && /const CONNECT = \{/.test(shapesJs) &&
+  /const ABSTRACT = \{/.test(shapesJs) && /function entityOf\(b, seed, shape, kind\)/.test(shapesJs));
+// 「按 kind 分派」不能靠读源码判断——必须真的造出两件不同的东西。
+// 由 F 段的真浏览器在里面 import shapes.js 并比较几何指纹（见 assertKindDispatch）。
 // 只查「函数存在 / 常量存在」会假通过：把调用处改掉，这两个名字仍然在源码里。
 // 必须查「视距真的被用来决定 visible」和「街区真的按距离决定拉不拉」这两条因果。
 T('v5.1.0 视距剔除真的接在 visible 上（不是只定义了一个常量）',
@@ -93,8 +101,12 @@ T('v5.1.0 街区真的按距离决定拉不拉（不是一上来就全量拉）'
   /d < SHARD_DIST \+ z\.r && !S\.loadedZones\.has\(z\.name\)/.test(palaceJs));
 T('v5.1.0 有「带我去这个词」的入口（顶部搜索框）',
   /id="findInput"/.test(palaceHtml) && /function doFind\(/.test(palaceJs) && /'\/api\/palace\/find'|\/api\/palace\/find\?q=/.test(palaceJs));
-T('v5.1.0 词牌只给最近的少数物件挂（不是一屏几十个牌子糊成字墙）',
-  /labelBudget/.test(palaceJs) && /slice\(0, 10\)/.test(palaceJs));
+// 词牌预算：v5.2 改成「最近的 12 件」并落在 LABEL_DIST 内。断言查的是这个因果，不是数字。
+T('v5.2.0 词牌只给最近的少数物件挂（不是一屏几十个牌子糊成字墙）',
+  /labelBudget/.test(palaceJs) &&
+  /near\.slice\(0, 12\)/.test(palaceJs) &&
+  /d > LABEL_DIST\) return false/.test(palaceJs));
+// 词牌的「屏幕固定尺寸」也在真浏览器里读材质（sizeAttenuation 必须是 false）。
 
 /* ============ 离线引擎（直接 require，纯函数） ============ */
 const specEngine = require('../scripts/palace-spec.cjs');
@@ -529,7 +541,42 @@ const getJson = async (base, path) => {
       T('真浏览器：开放世界走得开（一直往前走 15 米以上）', walked > 15, `${walked.toFixed(1)}m`);
       const terr = await page.evaluate(() => window.__palaceProbe.terrainSample());
       const dy = Math.max(...terr.map(t => t.y)) - Math.min(...terr.map(t => t.y));
-      T('真浏览器：地形有起伏（不是一块平板）', dy > 3, `${dy.toFixed(1)}m 落差`);
+      // 旧写法只在写死的 5 个点上采样，而那 5 个点恰好落在街区压平圈里 —— 地形明明有起伏也会判平。
+      // 现在同时要求「真实世界范围内」的落差，用 terrainRelief() 全程扫一遍。
+      const relief = await page.evaluate(() => window.__palaceProbe.terrainRelief());
+      // 门槛按实测标定：v5.2 的地形函数全域落差 23.2m，v5.1 旧函数 15.1m，只退一项系数 19.1m。
+      // 取 20 —— 退到旧函数一定红，单独退一项系数也红（说明「整体起伏」真的变平了）。
+      T('真浏览器：地形有起伏（不是一块平板）', dy > 3 && relief >= 20, `采样 ${dy.toFixed(1)}m / 全域 ${relief}m`);
+
+      /* —— v5.2 造型与观感的**行为**断言（不是读源码字符串） —— */
+      // ① 实体按 kind 分派：axe / hammer / bowl 必须是三种不同的几何
+      const fp = await page.evaluate(() => {
+        const out = {};
+        for (const w of ['axe', 'hammer', 'bowl', 'cattle']) {
+          const f = window.__palaceProbe.shapeFingerprint(w);
+          if (f) out[w] = f.verts + ':' + f.size.join('x');
+        }
+        return out;
+      });
+      const fps = Object.values(fp);
+      T('真浏览器：同类实体按 kind 分派成不同的东西（斧/锤/碗的几何各不相同）',
+        fps.length >= 3 && new Set(fps).size === fps.length, JSON.stringify(fp));
+
+      // ② 词牌按屏幕固定尺寸（sizeAttenuation 关闭，scale 是 NDC 量级）
+      const lab = await page.evaluate(() => window.__palaceProbe.labelStyle());
+      T('真浏览器：词牌按屏幕固定尺寸（走到跟前不糊一屏）',
+        lab && lab.sizeAttenuation === false && lab.scale[1] > 0 && lab.scale[1] < 0.2,
+        JSON.stringify(lab));
+
+      // ③ 每个物件只有一个主体 Mesh（几何已烘焙合并，不是几十个独立 Mesh）
+      const meshInfo = await page.evaluate(() => window.__palaceProbe.meshPerEntity());
+      T('真浏览器：每件物件是烘焙后的单个 Mesh（不是十几个 Mesh 拼起来）',
+        meshInfo.max <= 3, `最多 ${meshInfo.max} / 平均 ${meshInfo.avg}`);
+
+      // ④ 世界有地貌零件：天空、光、水、街区地标、散布装饰
+      const parts = await page.evaluate(() => window.__palaceProbe.sceneParts());
+      T('真浏览器：世界有天空 / 光照 / 水面 / 地标',
+        parts.sky && parts.lights && parts.water && parts.landmarkGroup, JSON.stringify(parts));
 
       // 点物件开面板（点的是物件本身，不是编号）。
       // 不能只点「最近的那个」：它可能在相机身后或屏幕外。逐个试屏幕内的候选。
@@ -585,10 +632,15 @@ const getJson = async (base, path) => {
 }
 
 /* ============ G. 版本 ============ */
-T('版本号已升 5.1.0（package.json / index.html / sw 缓存名一致）',
-  JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version === '5.1.0' &&
-  swSrc.includes('wb-shell-v5.1.0') &&
-  (htmlSrc.match(/v5\.1\.0</g) || []).length === 3);
+// 版本号不写死在这里：直接拿 package.json 的版本，去比对 index.html 与 sw.js。
+// 写死的话每次发版都要改三处，而且很容易像刚才那样「改了两处漏了第三处」。
+const pkgVersion = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
+T(`版本号一致（package.json / index.html / sw 缓存名，当前 ${pkgVersion}）`,
+  pkgVersion === '5.2.0' &&
+  swSrc.includes('wb-shell-v' + pkgVersion) &&
+  (htmlSrc.match(new RegExp('v' + pkgVersion.replace(/\./g, '\\.') + '<', 'g')) || []).length === 3 &&
+  // 不能只查「新版在」——旧版残留同样会让版本标识对不上
+  htmlSrc.match(/v5\.[01]\.\d+</g) === null);
 
 const failed = checks.filter(c => !c.ok);
 console.log(`\n${checks.length - failed.length}/${checks.length} 通过${failed.length ? `，${failed.length} 项失败` : ''}`);

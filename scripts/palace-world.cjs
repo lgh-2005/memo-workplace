@@ -24,9 +24,11 @@ function rnd(str, salt = '') {
   return (hash32(str + '|' + salt) % 100000) / 100000;
 }
 
-/** 每个物件占的地面面积（m²）：太小会点不中、看着像一堵墙，太大会让世界无边无际。
- *  14 m² ≈ 3.7m×3.7m 见方，走进去能看清每个物件，也不至于走半天遇不到一个词。 */
-const AREA_PER_ITEM = 26;
+/** 每个物件占的地面面积（m²）。
+ *  26 m² ≈ 5.1m×5.1m 见方时，实测 6045 词铺成 67 个街区、直径 500m，
+ *  一次看过去大半个世界是空草地——这就是「简陋」的几何来源。
+ *  12 m² ≈ 3.5m×3.5m：仍然点得中、走得过去，但一个街区里能站下两倍多的物件。 */
+const AREA_PER_ITEM = 12;
 
 /** 一个街区的默认半径 */
 const ZONE_R = 30;
@@ -71,7 +73,7 @@ function layoutDistrict(district, count, r) {
   const out = [];
   // 第一个街区就在主中心
   out.push({ name: district.cluster, kind: district.kind, cx: district.cx, cz: district.cz, base: district.base, r, hint: district.hint, cap });
-  const ringStep = r * 2.35;
+  const ringStep = r * 1.7;
   let placed = 1;
   let ring = 1;
   while (placed < need) {
@@ -133,7 +135,7 @@ function buildWorld(specs, opts = {}) {
         const t = (i + 0.5) / Math.max(1, take.length);
         const ang = i * golden + rnd(s.word, 'a' + salt) * 0.5;
         // 半径从 0.35 起：不要在圆心堆一坨，让物件铺满整片街区
-        const rad = zone.r * (0.35 + 0.62 * Math.sqrt(t)) * (0.8 + 0.2 * rnd(s.word, 'r' + salt));
+        const rad = zone.r * (0.42 + 0.58 * Math.sqrt(t)) * (0.86 + 0.14 * rnd(s.word, 'r' + salt));
         const x = Math.round((zone.cx + Math.cos(ang) * rad) * 100) / 100;
         const z = Math.round((zone.cz + Math.sin(ang) * rad * 0.94) * 100) / 100;
         items.push({
