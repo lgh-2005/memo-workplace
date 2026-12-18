@@ -1,4 +1,4 @@
-/* 英语单词学习工作台 · Service Worker（v4.7.0）
+/* 英语单词学习工作台 · Service Worker（v5.2.1）
  * 目标：把「应用外壳」缓存到本地，断网也能打开界面（数据仍走 /api 联网）。
  * 注意：Service Worker 只在安全上下文（HTTPS / localhost）生效；
  *       本项目默认入口为 http://IP，此时浏览器不会注册本文件（app.js 侧已做守卫），
@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'wb-shell-v5.2.0';
+const SHELL_CACHE = 'wb-shell-v5.2.1';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -150,9 +150,6 @@ self.addEventListener('fetch', (event) => {
   // 跨域、API、动态图片一律直连网络，不走缓存
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/images/')) return;
-  // v4.9.0：记忆宫殿是独立子应用，自带加载策略。若让外壳逻辑接管，断网时导航到
-  // /palace/ 会回退成主站 index.html（打开的是一个错页面）。
-  if (url.pathname === '/palace' || url.pathname.startsWith('/palace/')) return;
 
   // 页面导航：网络优先，失败回退到缓存的应用外壳
   if (req.mode === 'navigate') {

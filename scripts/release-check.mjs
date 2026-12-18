@@ -24,7 +24,7 @@ const inkWriter = appSrc.slice(appSrc.indexOf('function inkFragment('), appSrc.i
 const EMOJI = /[\u{1F000}-\u{1FAFF}\u2600-\u27BF\u2B00-\u2BFF\uFE0F]/u;
 const required = [
   // v3.8.0：版本断言改为跟随 package.json，避免每次发版都要改脚本（沿用 v3.7.1 思路）
-  ['package version', packageJson.version === '5.2.0'],
+  ['package version', packageJson.version === '5.2.1'],
   // v4.0.0：定位收缩为「英语单词学习工作台」——真题并入语料库、做题面下线、番茄钟与写作升格删除
   ['v4 removed writing api', !/p === '\/api\/writing\//.test(serverSrc)],
   ['v4 removed unit api', !/p === '\/api\/unit\//.test(serverSrc)],
@@ -76,67 +76,65 @@ const required = [
   ['v4.8.0 method ledger is backed up and validated', serverSrc.includes("const METHOD_LEDGER_FILE = 'method_ledger.json'") && serverSrc.includes('isMethodLedgerShape') && (serverSrc.match(/isMethodLedgerShape\(v\.obj\)/g) || []).length >= 3],
   ['v4.8.0 method page wired in front end', ['methodPane', 'methodRoster', 'methodStageCard', 'methodEffectCard'].every(id => indexHtml.includes(`id="${id}"`)) && appSrc.includes("'/api/method/start'") && appSrc.includes("'/api/method/settle'") && appSrc.includes('method_practice:')],
   ['v4.8.0 no method answer parsed as html', !/innerHTML = answer\b/.test(appSrc) && appSrc.includes('mdLite(data.feedback.coaching')],
-  ['v4.9.0 sw cache name bumped', sw.includes("'wb-shell-v5.2.0'")],
-  // v4.9.0：单词记忆宫殿。核心契约不是「有个 3D 页面」，而是四件容易退化的事：
-  // ① 槽位固定 / 词流动（换词必须清掉旧联想，否则 A 的联想会挂在 B 身上）；
-  // ② 复习结果真的折算 again/hard/good 进 quiz_srs（否则又是一个刷新即散的孤岛）；
-  // ③ 只有 /palace/ 放开被同源 iframe 嵌入，其余路径仍 DENY（否则站点可被第三方嵌）；
-  // ④ 3D 走独立子应用，主站首屏不加载 three.js。
-  ['v4.9.0 palace file registered, backed up and shape-validated',
-    serverSrc.includes("const PALACE_FILE = 'palace.json'") &&
-    serverSrc.includes('{ file: PALACE_FILE, json: true, palace: true }') &&
-    serverSrc.includes('function isPalaceShape(') &&
-    (serverSrc.match(/f\.palace && !isPalaceShape\(v\.obj\)/g) || []).length >= 3],
-  ['v5.1.0 palace engines inlined into server.js (zero-dependency single-file backend)',
-    serverSrc.includes('PALACE_ENGINE_INLINE_START') &&
-    serverSrc.includes('PALACE_ENGINE_INLINE_END') &&
-    !serverSrc.includes("require('./scripts/palace-spec.cjs')") &&
-    !serverSrc.includes("require('./scripts/palace-world.cjs')")],
-  ['v5.1.0 palace routes exist and settle writes srs as palace_practice',
-    ["'/api/palace/state'", "'/api/palace/world'", "'/api/palace/find'", "'/api/palace/note'", "'/api/palace/mnemonic'", "'/api/palace/image'", "'/api/palace/mesh'", "'/api/palace/settle'"].every(r => serverSrc.includes(r)) &&
-    serverSrc.includes('function settlePalaceReview(') &&
-    serverSrc.includes('applyQuizSrsSession(accepted') &&
-    serverSrc.includes("kind: 'palace_practice'") &&
-    serverSrc.includes("'palace_practice',")],
-  ['v4.9.0 palace AI only proposes candidates (learner decides)',
-    serverSrc.includes("palace_mnemonic: {") &&
-    serverSrc.includes('function normalizePalaceCandidates(') &&
-    /PALACE_ROUTES = new Set\(\['origin', 'sound', 'scene'\]\)/.test(serverSrc)],
-  ['v4.9.0 iframe embedding opened only for /palace/',
-    serverSrc.includes("startsWith('/palace/')") &&
-    serverSrc.includes("X-Frame-Options', 'SAMEORIGIN'") &&
-    serverSrc.includes("X-Frame-Options', 'DENY'") &&
-    /frame-src 'self'/.test(serverSrc)],
-  ['v5.2.0 palace world layer exists (kit / shapes / world) and palace.js imports them',
-    exists(join(root, 'public', 'palace', 'kit.js')) &&
-    exists(join(root, 'public', 'palace', 'shapes.js')) &&
-    exists(join(root, 'public', 'palace', 'world.js')) &&
-    /from '\.\/shapes\.js'/.test(await readFile(join(root, 'public', 'palace', 'palace.js'), 'utf8')) &&
-    /from '\.\/world\.js'/.test(await readFile(join(root, 'public', 'palace', 'palace.js'), 'utf8'))],
-  ['v5.2.0 palace semantics + entity engines inlined (no bare require of scripts/)',
-    serverSrc.includes('__PALACE_MODULES') &&
-    serverSrc.includes('palaceSemanticEngine') &&
-    !serverSrc.includes("require('./scripts/palace-semantics.cjs')") &&
-    !serverSrc.includes("require('./scripts/palace-entity.cjs')") &&
-    exists(join(root, 'scripts', 'palace-semantics.cjs')) &&
-    exists(join(root, 'scripts', 'palace-entity.cjs'))],
-  ['v4.9.0 palace sub-app is standalone (no main-site css, no first-screen bytes)',
-    exists(join(root, 'public', 'palace', 'index.html')) &&
-    exists(join(root, 'public', 'palace', 'palace.js')) &&
-    exists(join(root, 'public', 'palace', 'palace.css')) &&
-    exists(join(root, 'public', 'palace', 'vendor', 'three.module.min.js')) &&
-    !appSrc.includes('three.module.min.js') &&
-    indexHtml.includes('data-sub="palace"') &&
-    /if \(!frame\.getAttribute\('src'\)\)/.test(appSrc)],
+  // v5.2.1：单用户收口（关闭注册）+ 下线记忆宫殿（前端入口/子应用/路由/引擎/备份/脚本全部移除）
+  ['v5.2.1 service worker cache name bumped and no palace special-case',
+    sw.includes("'wb-shell-v5.2.1'") && !sw.includes('/palace/')],
+  ['v5.2.1 registration disabled on server',
+    serverSrc.includes("p === '/api/auth/register'") &&
+    serverSrc.includes("code: 'REGISTER_DISABLED'") &&
+    !serverSrc.includes('p === \'/api/auth/register\' && req.method') &&
+    !serverSrc.includes('p === \'/api/admin/migrate\'') &&
+    !serverSrc.includes('p === \'/api/admin/invites\'') &&
+    !serverSrc.includes('p === \'/api/admin/users\'')],
+  ['v5.2.1 registration UI removed from front end',
+    !indexHtml.includes('loginTabs') &&
+    !indexHtml.includes('loginPaneRegister') &&
+    !indexHtml.includes('regUsername') &&
+    !indexHtml.includes('regInvite') &&
+    !appSrc.includes('doRegister') &&
+    !appSrc.includes('/api/auth/register') &&
+    !appSrc.includes('loginPaneRegister')],
+  ['v5.2.1 admin account login still wired',
+    indexHtml.includes('id="loginUsername"') &&
+    indexHtml.includes('id="loginPassword"') &&
+    indexHtml.includes('id="logoutBtn"') &&
+    appSrc.includes("'/api/auth/login'") &&
+    serverSrc.includes("p === '/api/auth/login'")],
+  ['v5.2.1 palace sub-app and scripts removed',
+    !exists(join(root, 'public', 'palace')) &&
+    !exists(join(root, 'scripts', 'palace-smoke.mjs')) &&
+    !exists(join(root, 'scripts', 'palace-spec.cjs')) &&
+    !exists(join(root, 'scripts', 'palace-world.cjs')) &&
+    !exists(join(root, 'scripts', 'palace-semantics.cjs')) &&
+    !exists(join(root, 'scripts', 'palace-entity.cjs')) &&
+    !exists(join(root, 'scripts', 'inline-palace-engine.cjs'))],
+  ['v5.2.1 palace routes, engines and backup branch removed from server',
+    !/p === '\/api\/palace\//.test(serverSrc) &&
+    !serverSrc.includes('PALACE_ENGINE_INLINE_START') &&
+    !serverSrc.includes('PALACE_ENGINE_INLINE_END') &&
+    !serverSrc.includes('const PALACE_FILE') &&
+    !serverSrc.includes('isPalaceShape') &&
+    !serverSrc.includes('settlePalaceReview') &&
+    !serverSrc.includes('palace_mnemonic: {') &&
+    !serverSrc.includes("kind: 'palace_practice'") &&
+    !serverSrc.includes('f.palace')],
+  ['v5.2.1 palace entries removed from front end',
+    !indexHtml.includes('palaceSubBtn') &&
+    !indexHtml.includes('palacePane') &&
+    !indexHtml.includes('palaceFrame') &&
+    !/palace/i.test(appSrc) &&
+    !/palace/i.test(mistCss)],
+  ['v5.2.1 security headers back to strictest (no iframe embedding exemption)', (() => {
+    const a = serverSrc.indexOf('function setSecurityHeaders(');
+    const b = serverSrc.indexOf('function isWithinDir(', a);
+    const fn = a >= 0 && b > a ? serverSrc.slice(a, b) : '';
+    return fn.includes("res.setHeader('X-Frame-Options', 'DENY')") &&
+      fn.includes("frame-ancestors 'none'") &&
+      !fn.includes('frame-src') && !fn.includes('SAMEORIGIN');
+  })()],
   ['v4.9.0 static server serves directory index (no EISDIR crash)',
     serverSrc.includes('fs.statSync(filePath).isDirectory()') &&
     serverSrc.includes("path.join(filePath, 'index.html')")],
-  ['v4.9.0 service worker leaves /palace/ alone',
-    sw.includes("url.pathname.startsWith('/palace/')")],
-  ['v4.9.0 palace degrades outside secure context',
-    appSrc.includes('palace-review') === false &&
-    (await readFile(join(root, 'public', 'palace', 'palace.js'), 'utf8')).includes('isSecureContext') &&
-    (await readFile(join(root, 'public', 'palace', 'palace.js'), 'utf8')).includes('pickGround')],
   // v4.8.0：图标类「撞名」契约。v4.6/v4.7 的门禁只查「每个 PNG 都有 CSS 映射」，
   // 没查「同一个元素上两个 ink-* 类谁胜出」——`ink-card` 既当尺寸类又当图标名，
   // CSS 顺序让后出现的 card.png 覆盖掉前面真正的图标，17 处卡片标题全部画成同一张卡。
@@ -198,8 +196,8 @@ const required = [
   ['tutor drill smoke', exists(join(root, 'scripts', 'tutor-drill-smoke.mjs')) && (await readFile(join(root, 'scripts', 'test.mjs'), 'utf8')).includes('tutor-drill-smoke.mjs')],
   // v4.8.0：学习方法（费曼 / 苏格拉底 / 对比辨析 / 空白回忆）——回合语义 + 折算 SRS + 账本
   ['method smoke', exists(join(root, 'scripts', 'method-smoke.mjs')) && (await readFile(join(root, 'scripts', 'test.mjs'), 'utf8')).includes('method-smoke.mjs')],
-  // v4.9.0：单词记忆宫殿——槽位语义 + 结算进 SRS + 降级
-  ['palace smoke', exists(join(root, 'scripts', 'palace-smoke.mjs')) && (await readFile(join(root, 'scripts', 'test.mjs'), 'utf8')).includes('palace-smoke.mjs')],
+  // v5.2.1：单用户收口 + 下线记忆宫殿（注册关闭 / 管理接口下线 / palace 404 / 安全头最严）
+  ['lockdown smoke', exists(join(root, 'scripts', 'lockdown-smoke.mjs')) && (await readFile(join(root, 'scripts', 'test.mjs'), 'utf8')).includes('lockdown-smoke.mjs')],
   ['static cache smoke', exists(join(root, 'scripts', 'static-cache-smoke.mjs')) && (await readFile(join(root, 'scripts', 'test.mjs'), 'utf8')).includes('static-cache-smoke.mjs')],
   ['static cache contract in server', (await readFile(join(root, 'server.js'), 'utf8')).includes('function serveStaticFile') && (await readFile(join(root, 'server.js'), 'utf8')).includes("'Cache-Control': 'no-cache'")],
 ];

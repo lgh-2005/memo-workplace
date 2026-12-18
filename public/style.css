@@ -2957,15 +2957,7 @@ body.spotlight-active .kb-passage p.spotlight-focus {
 .login-btn { width: 100%; margin-top: 14px; min-height: 44px; font-size: 15px; }
 .login-hint { margin-top: 14px; font-size: 11.5px; line-height: 1.6; }
 
-/* v3.1.0：登录 / 注册 双标签 */
-.login-tabs { display: flex; gap: 6px; margin: 4px 0 16px; background: var(--primary-soft); border-radius: 999px; padding: 4px; }
-.login-tab {
-  flex: 1; border: none; background: transparent; color: var(--text-sub);
-  padding: 8px 0; border-radius: 999px; font-size: 13.5px; cursor: pointer;
-  min-height: 40px; transition: background .15s, color .15s;
-}
-.login-tab.active { background: var(--card); color: var(--primary); font-weight: 600; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
-#loginPaneToken, #loginPaneUser, #loginPaneRegister { margin-top: 4px; }
+#loginPaneToken, #loginPaneUser { margin-top: 4px; }
 
 /* v3.1.0：我的账户 */
 .account-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; }

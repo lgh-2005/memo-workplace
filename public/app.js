@@ -75,7 +75,7 @@ window.addEventListener('unhandledrejection', (e) => {
   reportError({ source: 'frontend', level: 'error', message: (r && (r.message || r)) || 'Unhandled promise rejection', stack: r && r.stack });
 });
 
-/* ================= v2.8.0：登录 / v3.1.0：多用户登录与注册 ================= */
+/* ================= v2.8.0：登录 / v3.1.0：多用户登录（v5.2.1 起关闭注册） ================= */
 
 /** 全局认证状态（v3.1.0）：多用户总开关 + 当前用户信息 */
 const authState = {
@@ -92,7 +92,7 @@ function showLoginOverlay() {
   if (!ov) return;
   ov.style.display = 'flex';
   setTimeout(() => {
-    const focus = authState.multiUser ? (loginTab === 'register' ? '#regUsername' : '#loginUsername') : '#loginToken';
+    const focus = authState.multiUser ? '#loginUsername' : '#loginToken';
     const t = $(focus);
     if (t) t.focus();
   }, 60);
@@ -103,41 +103,18 @@ function hideLoginOverlay() {
   if (ov) ov.style.display = 'none';
 }
 
-/** 切换登录遮罩标签：login（用户名+密码）/ register（注册）；单用户模式恒为 Token */
-let loginTab = 'login';
-function setLoginTab(tab) {
-  loginTab = tab === 'register' ? 'register' : 'login';
-  const tabs = $('#loginTabs');
-  if (tabs) {
-    $$('.login-tab').forEach(b => b.classList.toggle('active', b.dataset.loginTab === loginTab));
-  }
-  $('#loginPaneUser').style.display = loginTab === 'login' ? 'block' : 'none';
-  $('#loginPaneRegister').style.display = loginTab === 'register' ? 'block' : 'none';
-  const btn = $('#loginBtn');
-  if (btn) btn.textContent = loginTab === 'register' ? '注册并进入' : '进入工作台';
-  const out = $('#loginResult');
-  if (out) out.textContent = '';
-}
-
-/** 依据服务端 auth/status 应用登录遮罩形态（多用户双标签 vs 单用户 Token） */
+/** 依据服务端 auth/status 应用登录遮罩形态（多用户单账号用户名密码 vs 单用户 Token） */
 function applyAuthMode(s) {
   authState.enabled = !!s.enabled;
   authState.multiUser = !!s.multiUser;
-  const tabs = $('#loginTabs');
   const paneToken = $('#loginPaneToken');
   const paneUser = $('#loginPaneUser');
-  const paneReg = $('#loginPaneRegister');
   if (authState.multiUser) {
-    if (tabs) tabs.style.display = 'flex';
     if (paneToken) paneToken.style.display = 'none';
-    if (paneReg) paneReg.style.display = 'none';
-    paneUser.style.display = 'block';
-    setLoginTab('login');
+    if (paneUser) paneUser.style.display = 'block';
   } else {
-    if (tabs) tabs.style.display = 'none';
     if (paneToken) paneToken.style.display = 'block';
     if (paneUser) paneUser.style.display = 'none';
-    if (paneReg) paneReg.style.display = 'none';
   }
   applyRoleVisibility();
 }
@@ -162,7 +139,6 @@ function applyRoleVisibility() {
 async function doLogin() {
   const out = $('#loginResult');
   if (authState.multiUser) {
-    if (loginTab === 'register') return doRegister();
     const username = ($('#loginUsername') || {}).value || '';
     const password = ($('#loginPassword') || {}).value || '';
     if (!username.trim() || !password) { if (out) out.textContent = '请输入用户名与密码'; return; }
@@ -188,30 +164,6 @@ async function doLogin() {
     await api('/api/auth/login', { method: 'POST', body: { token } });
     if (out) out.textContent = '';
     if (input) input.value = '';
-    hideLoginOverlay();
-    initApp();
-  } catch (e) {
-    if (out) setInkText(out, '<i class="ink-glyph ink-only ink-cross" aria-hidden="true"></i> ' + e.message);
-  }
-}
-
-/** v3.1.0：注册（用户名 + 密码 + 一次性邀请码），成功即登录 */
-async function doRegister() {
-  const out = $('#loginResult');
-  const username = ($('#regUsername') || {}).value || '';
-  const password = ($('#regPassword') || {}).value || '';
-  const inviteCode = ($('#regInvite') || {}).value || '';
-  if (!username.trim() || !password || !inviteCode.trim()) {
-    if (out) out.textContent = '请填写用户名、密码与邀请码';
-    return;
-  }
-  if (out) out.textContent = '注册中…';
-  try {
-    const r = await api('/api/auth/register', { method: 'POST', body: { username: username.trim(), password, inviteCode: inviteCode.trim() } });
-    authState.me = r.user || null;
-    if (out) out.textContent = '';
-    if ($('#regPassword')) $('#regPassword').value = '';
-    if ($('#regInvite')) $('#regInvite').value = '';
     hideLoginOverlay();
     initApp();
   } catch (e) {
@@ -263,7 +215,7 @@ async function checkAuth() {
   } catch { return true; }
 }
 
-/** v3.1.0：重新拉取认证状态（登录/注册/登出后调用），并刷新角色显隐 */
+/** v3.1.0：重新拉取认证状态（登录/登出后调用），并刷新角色显隐 */
 async function loadAuthStatus() {
   const s = await api('/api/auth/status');
   applyAuthMode(s);
@@ -281,10 +233,6 @@ function bindLoginUI() {
   const up = $('#loginUsername');
   const pp = $('#loginPassword');
   [up, pp].forEach(el => { if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doLogin(); } }); });
-  const rp = $('#regPassword');
-  const ri = $('#regInvite');
-  [rp, ri].forEach(el => { if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doLogin(); } }); });
-  $$('.login-tab').forEach(b => b.addEventListener('click', () => setLoginTab(b.dataset.loginTab)));
   const lo = $('#logoutBtn');
   if (lo) lo.addEventListener('click', doLogout);
   const ur = $('#usageRefresh');
@@ -2886,24 +2834,20 @@ const storyState = {
 const STORY_TIP = {
   vocab: '选词 · 初筛 · 语境辨析',
   method: '先自己产出，AI 只追问与收敛',
-  palace: '位置固定、词轮转：走进去把词挂在编号上，复习结果直接进记忆引擎',
   story: '把选中的词写进一篇连贯短文：语境记忆 + 记忆钩子 + 检索自测，三管齐下',
 
 };
 
 async function switchStudySub(sub, { load = true } = {}) {
   $$('#studySubbar .study-sub-item').forEach(b => b.classList.toggle('active', b.dataset.sub === sub));
-  const vocab = $('#vocabPane'), story = $('#storyPane'), method = $('#methodPane'), palace = $('#palacePane');
+  const vocab = $('#vocabPane'), story = $('#storyPane'), method = $('#methodPane');
   if (vocab) vocab.style.display = sub === 'vocab' ? '' : 'none';
   if (story) story.style.display = sub === 'story' ? '' : 'none';
   if (method) method.style.display = sub === 'method' ? '' : 'none';
-  if (palace) palace.style.display = sub === 'palace' ? '' : 'none';
   const tip = $('#studySubTip');
   if (tip) tip.textContent = STORY_TIP[sub] || '';
   if (sub === 'method') {
     methodInit();
-  } else if (sub === 'palace') {
-    palaceLoadStat();
   } else if (sub === 'story') {
     /* v2.4.1：首次进入词文成章时若无题材 chips，先拉取题材渲染（loadConfig 只在设置页触发） */
     if (!$('#storyThemeRow .chip')) {
@@ -2919,101 +2863,6 @@ async function switchStudySub(sub, { load = true } = {}) {
     loadWrtHist();
   } else if (load) loadWords();
 }
-
-/* ================= v4.9.0：单词记忆宫殿（主站侧只做挂载与状态展示） ================= */
-
-const palaceState = { loaded: false, stats: null, ready: false };
-
-async function palaceLoadStat() {
-  const stat = $('#palaceStat');
-  try {
-    const data = await api('/api/palace/state');
-    palaceState.stats = data.stats;
-    palaceState.loaded = true;
-    palaceRenderStat();
-  } catch (e) {
-    if (stat) stat.textContent = '状态读取失败';
-  }
-}
-
-function palaceRenderStat() {
-  const st = palaceState.stats;
-  const stat = $('#palaceStat');
-  const foot = $('#palaceFoot');
-  if (!st) { if (stat) stat.textContent = '—'; return; }
-  if (stat) stat.textContent = `${st.occupied} / ${st.slots} 个位置已放词 · ${st.due} 词到期`;
-  if (foot) {
-    foot.textContent = st.occupied
-      ? '复习结果会立刻写进记忆引擎：想不起来 → 明天回队列并进错题本。'
-      : '还没有放词。进入宫殿后走到任意编号，点一下就能把词放进去。';
-  }
-}
-
-function palaceMount() {
-  const frame = $('#palaceFrame');
-  const ph = $('#palacePlaceholder');
-  if (!frame) return;
-  if (!frame.getAttribute('src')) {
-    // 只在第一次进入时加载，避免离开子页后仍在后台跑 3D 循环
-    frame.setAttribute('src', '/palace/');
-  }
-  frame.hidden = false;
-  if (ph) ph.hidden = true;
-}
-
-/* v4.9.1：修两个真缺陷。
- * ① 首次点「开始复习」时 src 刚设置、子应用的事件监听器还没注册，postMessage 直接
- *    发进虚空（iframe 收到消息但没人听）——表现为「点了没反应」。
- *    改为：未就绪就排队，等子应用发来 palace:ready 再补发。
- * ② 之前只判 `frame.hidden`，iframe 尚未挂载时直接 return，指令也丢了。 */
-const palaceCmdQueue = [];
-
-function palaceSendReview() {
-  const frame = $('#palaceFrame');
-  if (!frame) return;
-  palaceMount();
-  const send = () => {
-    try {
-      frame.contentWindow.postMessage({ type: 'palace:command', command: 'review' }, location.origin);
-    } catch { /* 忽略 */ }
-  };
-  // 已就绪（收到过 palace:ready）就直发；否则排队，ready 后补发
-  if (palaceState.ready) send();
-  else palaceCmdQueue.push(send);
-}
-
-$$('#studySubbar .study-sub-item').forEach(b => b.addEventListener('click', () => switchStudySub(b.dataset.sub)));
-
-$('#palaceEnterBtn')?.addEventListener('click', async () => {
-  palaceMount();
-  await palaceLoadStat();
-});
-$('#palaceRefreshBtn')?.addEventListener('click', async () => {
-  await palaceLoadStat();
-  const frame = $('#palaceFrame');
-  if (frame && !frame.hidden) {
-    // 子应用内部有自己的刷新：重设 src 会丢失当前走位，所以只提示走位不变
-    toast('已刷新统计；宫殿内走位保持不变');
-  }
-});
-$('#palaceReviewBtn')?.addEventListener('click', () => {
-  palaceSendReview();
-});
-
-window.addEventListener('message', (ev) => {
-  if (ev.origin !== location.origin) return;
-  const d = ev.data || {};
-  if (d.type === 'palace:ready') {
-    palaceState.ready = true;
-    if (d.stats) { palaceState.stats = d.stats; palaceRenderStat(); }
-    // 子应用就绪了：把等待中的指令补发出去
-    while (palaceCmdQueue.length) {
-      const fn = palaceCmdQueue.shift();
-      try { fn(); } catch { /* 忽略 */ }
-    }
-  }
-});
-
 
 /* 快选词源 → 按墨墨筛选口径拉词，整组全部加入词池（不限数量） */
 $$('#storyQuickRow .chip').forEach(c => c.addEventListener('click', () => {
